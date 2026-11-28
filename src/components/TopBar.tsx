@@ -90,6 +90,7 @@ export const TopBar = React.memo(function TopBar({
   return (
     <header
       ref={attachHeader}
+      data-nosnippet
       className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-2 select-none md:px-3"
       style={{
         backgroundColor: 'var(--bg-topbar)',

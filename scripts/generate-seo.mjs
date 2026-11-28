@@ -92,10 +92,10 @@ function renderCurriculumNav(sections, lessons) {
     .join('');
 }
 
-function renderHomeFallback(sections, lessons, defaultDescription) {
+function renderHomeFallback(sections, lessons, title, description) {
   return `<main data-prerender style="height:100%;overflow-y:auto;padding:32px 24px;max-width:860px;margin:0 auto;color:#c4c4cc;font-family:system-ui,-apple-system,sans-serif;line-height:1.65">
-  <h1 style="margin:0 0 12px;font-size:28px;color:#f4f4f5">Python for Coding Interviews — Interactive Course</h1>
-  <p style="margin:0 0 24px">${escapeHtml(defaultDescription)}</p>
+  <h1 style="margin:0 0 12px;font-size:28px;color:#f4f4f5">${escapeHtml(title)}</h1>
+  <p style="margin:0 0 24px">${escapeHtml(description)}</p>
   <nav aria-label="Course Curriculum">
     <h2 style="margin:0 0 16px;font-size:20px;color:#f4f4f5">Curriculum (${lessons.length} Lessons across ${sections.length} Sections)</h2>
     ${renderCurriculumNav(sections, lessons)}
@@ -144,7 +144,7 @@ function renderLessonFallback(lesson, section, prevLesson, nextLesson, sections,
     : '<span></span>';
 
   return `<main data-prerender style="height:100%;overflow-y:auto;padding:32px 24px;max-width:860px;margin:0 auto;color:#c4c4cc;font-family:system-ui,-apple-system,sans-serif;line-height:1.65">
-  <nav aria-label="Breadcrumb" style="font-size:13px;color:#8b8b96;margin-bottom:12px">
+  <nav aria-label="Breadcrumb" data-nosnippet style="font-size:13px;color:#8b8b96;margin-bottom:12px">
     <a href="/" style="color:#82b2ff;text-decoration:none">Python for Coding Interviews</a> &rsaquo;
     <span>Section ${section.number}: ${escapeHtml(section.shortTitle)}</span> &rsaquo;
     <span>${escapeHtml(lesson.title)}</span>
@@ -167,11 +167,11 @@ function renderLessonFallback(lesson, section, prevLesson, nextLesson, sections,
       ${lesson.complexity.note ? `<p><em>Note:</em> ${renderInlineHtml(lesson.complexity.note)}</p>` : ''}
     </section>
   </article>
-  <nav aria-label="Lesson Navigation" style="display:flex;justify-content:space-between;margin:28px 0;padding-top:16px;border-top:1px solid #2e2e34">
+  <nav aria-label="Lesson Navigation" data-nosnippet style="display:flex;justify-content:space-between;margin:28px 0;padding-top:16px;border-top:1px solid #2e2e34">
     ${prevLink}
     ${nextLink}
   </nav>
-  <nav aria-label="All Course Lessons" style="margin-top:32px;padding-top:20px;border-top:1px solid #2e2e34">
+  <nav aria-label="All Course Lessons" data-nosnippet style="margin-top:32px;padding-top:20px;border-top:1px solid #2e2e34">
     <h2 style="margin:0 0 16px;font-size:18px;color:#f4f4f5">All Lessons</h2>
     ${renderCurriculumNav(sections, lessons)}
   </nav>
@@ -182,6 +182,7 @@ try {
   await esbuild.build({
     entryPoints: {
       course: path.join(rootDir, 'src', 'data', 'index.ts'),
+      lessonSeo: path.join(rootDir, 'src', 'data', 'lessonSeo.ts'),
       seo: path.join(rootDir, 'src', 'lib', 'seo.ts'),
     },
     bundle: true,
@@ -191,33 +192,70 @@ try {
   });
 
   const { LESSONS, SECTIONS, getSectionById } = await import(path.join(tmpDir, 'course.mjs'));
+  const { LESSON_SEO } = await import(path.join(tmpDir, 'lessonSeo.mjs'));
   const {
     SITE_URL,
     SITE_NAME,
-    DEFAULT_TITLE,
-    DEFAULT_DESCRIPTION,
     OG_IMAGE_URL,
+    homeTitle,
+    homeDescription,
+    homeImageAlt,
     lessonTitle,
     lessonDescription,
     lessonCanonicalUrl,
     buildLessonJsonLd,
   } = await import(path.join(tmpDir, 'seo.mjs'));
 
+  const buildDate = new Date().toISOString().slice(0, 10);
+  const resolvedHomeTitle = homeTitle(LESSONS.length);
+  const resolvedHomeDescription = homeDescription(LESSONS.length);
+  const resolvedHomeImageAlt = homeImageAlt(LESSONS.length);
+
+  // Verify every lesson has explicit CTR-optimized metadata within SERP length budgets.
+  const seoIssues = [];
+  for (const lesson of LESSONS) {
+    const entry = LESSON_SEO[lesson.id];
+    const title = lessonTitle(lesson);
+    if (!entry) {
+      seoIssues.push(`${lesson.id}: missing LESSON_SEO entry`);
+      continue;
+    }
+    if (title.length > 62) {
+      seoIssues.push(`${lesson.id}: title length ${title.length} exceeds 62 chars ("${title}")`);
+    }
+    if (entry.description.length < 120 || entry.description.length > 160) {
+      seoIssues.push(`${lesson.id}: description length ${entry.description.length} outside 120–160 chars`);
+    }
+    if (entry.description.endsWith('…') || entry.description.endsWith('...')) {
+      seoIssues.push(`${lesson.id}: description ends with ellipsis`);
+    }
+  }
+  if (seoIssues.length > 0) {
+    throw new Error(`[generate-seo] Metadata validation failed:\n  - ${seoIssues.join('\n  - ')}`);
+  }
+
   const baseTemplate = fs.readFileSync(templatePath, 'utf8');
 
-  // 1. Enhance dist/index.html with Course + WebApplication JSON-LD and crawlable curriculum links.
+  // 1. Enhance dist/index.html with WebSite + Course + WebApplication JSON-LD, synced metadata, and crawlable curriculum links.
   const homeJsonLd = {
     '@context': 'https://schema.org',
     '@graph': [
       {
+        '@type': 'WebSite',
+        name: SITE_NAME,
+        alternateName: 'python.evgenylevin.com',
+        url: `${SITE_URL}/`,
+      },
+      {
         '@type': 'Course',
         name: SITE_NAME,
-        description: DEFAULT_DESCRIPTION,
+        description: resolvedHomeDescription,
         url: `${SITE_URL}/`,
         image: OG_IMAGE_URL,
         inLanguage: 'en',
         isAccessibleForFree: true,
         educationalLevel: 'Beginner to Intermediate',
+        dateModified: buildDate,
         teaches: SECTIONS.map((s) => s.shortTitle),
         author: {
           '@type': 'Person',
@@ -243,7 +281,7 @@ try {
       },
       {
         '@type': 'WebApplication',
-        name: DEFAULT_TITLE,
+        name: SITE_NAME,
         url: `${SITE_URL}/`,
         applicationCategory: 'EducationalApplication',
         operatingSystem: 'Any (Web Browser)',
@@ -256,8 +294,57 @@ try {
     ],
   };
 
-  let homeHtml = replaceExactlyOnce(
-    baseTemplate,
+  let homeHtml = baseTemplate;
+  homeHtml = replaceExactlyOnce(
+    homeHtml,
+    /<title>[^<]*<\/title>/,
+    `<title>${escapeHtml(resolvedHomeTitle)}</title>`,
+    'home title'
+  );
+  homeHtml = replaceExactlyOnce(
+    homeHtml,
+    /<meta\s+name="description"\s+content="[^"]*"\s*\/>/,
+    `<meta name="description" content="${escapeAttr(resolvedHomeDescription)}" />`,
+    'home description'
+  );
+  homeHtml = replaceExactlyOnce(
+    homeHtml,
+    /<meta\s+property="og:title"\s+content="[^"]*"\s*\/>/,
+    `<meta property="og:title" content="${escapeAttr(resolvedHomeTitle)}" />`,
+    'home og:title'
+  );
+  homeHtml = replaceExactlyOnce(
+    homeHtml,
+    /<meta\s+property="og:description"\s+content="[^"]*"\s*\/>/,
+    `<meta property="og:description" content="${escapeAttr(resolvedHomeDescription)}" />`,
+    'home og:description'
+  );
+  homeHtml = replaceExactlyOnce(
+    homeHtml,
+    /<meta\s+property="og:image:alt"\s+content="[^"]*"\s*\/>/,
+    `<meta property="og:image:alt" content="${escapeAttr(resolvedHomeImageAlt)}" />`,
+    'home og:image:alt'
+  );
+  homeHtml = replaceExactlyOnce(
+    homeHtml,
+    /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/>/,
+    `<meta name="twitter:title" content="${escapeAttr(resolvedHomeTitle)}" />`,
+    'home twitter:title'
+  );
+  homeHtml = replaceExactlyOnce(
+    homeHtml,
+    /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/>/,
+    `<meta name="twitter:description" content="${escapeAttr(resolvedHomeDescription)}" />`,
+    'home twitter:description'
+  );
+  homeHtml = replaceExactlyOnce(
+    homeHtml,
+    /<meta\s+name="twitter:image:alt"\s+content="[^"]*"\s*\/>/,
+    `<meta name="twitter:image:alt" content="${escapeAttr(resolvedHomeImageAlt)}" />`,
+    'home twitter:image:alt'
+  );
+  homeHtml = replaceExactlyOnce(
+    homeHtml,
     /<\/head>/,
     `    <script type="application/ld+json">${escapeJsonLd(homeJsonLd)}</script>\n  </head>`,
     'home </head>'
@@ -265,7 +352,7 @@ try {
   homeHtml = replaceExactlyOnce(
     homeHtml,
     /<div id="root"><\/div>/,
-    `<div id="root">${renderHomeFallback(SECTIONS, LESSONS, DEFAULT_DESCRIPTION)}</div>`,
+    `<div id="root">${renderHomeFallback(SECTIONS, LESSONS, resolvedHomeTitle, resolvedHomeDescription)}</div>`,
     'home #root'
   );
   fs.writeFileSync(templatePath, homeHtml, 'utf8');
@@ -283,7 +370,7 @@ try {
     const title = lessonTitle(lesson);
     const description = lessonDescription(lesson, section);
     const canonical = lessonCanonicalUrl(lesson.id);
-    const lessonJsonLd = buildLessonJsonLd(lesson, section);
+    const lessonJsonLd = buildLessonJsonLd(lesson, section, buildDate);
 
     let pageHtml = baseTemplate;
     pageHtml = replaceExactlyOnce(
@@ -330,6 +417,12 @@ try {
     );
     pageHtml = replaceExactlyOnce(
       pageHtml,
+      /<meta\s+property="og:image:alt"\s+content="[^"]*"\s*\/>/,
+      `<meta property="og:image:alt" content="${escapeAttr(resolvedHomeImageAlt)}" />`,
+      `og:image:alt (${lesson.id})`
+    );
+    pageHtml = replaceExactlyOnce(
+      pageHtml,
       /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/>/,
       `<meta name="twitter:title" content="${escapeAttr(title)}" />`,
       `twitter:title (${lesson.id})`
@@ -339,6 +432,12 @@ try {
       /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/>/,
       `<meta name="twitter:description" content="${escapeAttr(description)}" />`,
       `twitter:description (${lesson.id})`
+    );
+    pageHtml = replaceExactlyOnce(
+      pageHtml,
+      /<meta\s+name="twitter:image:alt"\s+content="[^"]*"\s*\/>/,
+      `<meta name="twitter:image:alt" content="${escapeAttr(resolvedHomeImageAlt)}" />`,
+      `twitter:image:alt (${lesson.id})`
     );
     pageHtml = replaceExactlyOnce(
       pageHtml,
@@ -358,9 +457,10 @@ try {
 
   // 3. Generate dist/sitemap.xml covering `/` and all lesson pages.
   const urlEntries = [
-    { loc: `${SITE_URL}/`, changefreq: 'weekly', priority: '1.0' },
+    { loc: `${SITE_URL}/`, lastmod: buildDate, changefreq: 'weekly', priority: '1.0' },
     ...LESSONS.map((lesson) => ({
       loc: lessonCanonicalUrl(lesson.id),
+      lastmod: buildDate,
       changefreq: 'monthly',
       priority: '0.8',
     })),
@@ -372,6 +472,7 @@ ${urlEntries
   .map(
     (entry) => `  <url>
     <loc>${escapeHtml(entry.loc)}</loc>
+    <lastmod>${entry.lastmod}</lastmod>
     <changefreq>${entry.changefreq}</changefreq>
     <priority>${entry.priority}</priority>
   </url>`

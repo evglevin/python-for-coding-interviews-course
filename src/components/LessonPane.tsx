@@ -135,12 +135,12 @@ export const LessonPane = React.memo(function LessonPane({
               }
               if (block.type === 'heading') {
                 return (
-                  <h3
+                  <h2
                     key={idx}
                     className="pt-2 text-base font-bold text-[var(--text-primary)]"
                   >
                     {block.text}
-                  </h3>
+                  </h2>
                 );
               }
               if (block.type === 'code') {

@@ -1,13 +1,27 @@
 import type { Lesson, Section } from '../types/course';
+import { LESSON_SEO } from '../data/lessonSeo';
 
 export const SITE_URL = 'https://python.evgenylevin.com';
 export const SITE_NAME = 'Python for Coding Interviews';
-export const DEFAULT_TITLE = 'Python for Coding Interviews — Interactive Course';
+export const LESSON_TITLE_SUFFIX = 'Python Crash Course';
+export const DEFAULT_TITLE = 'Python for Coding Interviews — 44 Free Interactive Lessons';
 export const DEFAULT_DESCRIPTION =
-  'A fast, interactive Python crash course to prepare for coding interviews: 45 hands-on lessons covering the essential syntax, data structures, and idioms.';
+  'Master Python for coding interviews with 44 free interactive lessons: sorting, lists, dicts, heaps, and classes. Run code & unit tests right in your browser.';
 export const OG_IMAGE_URL = `${SITE_URL}/og-image.png`;
 export const OG_IMAGE_ALT =
-  'Python for Coding Interviews — Interactive crash course with 45 hands-on lessons covering essential Python syntax, data structures, and idioms in the browser';
+  'Python for Coding Interviews — Free interactive course with 44 hands-on lessons covering essential Python syntax, data structures, and idioms in the browser';
+
+export function homeTitle(lessonCount: number): string {
+  return `Python for Coding Interviews — ${lessonCount} Free Interactive Lessons`;
+}
+
+export function homeDescription(lessonCount: number): string {
+  return `Master Python for coding interviews with ${lessonCount} free interactive lessons: sorting, lists, dicts, heaps, and classes. Run code & unit tests right in your browser.`;
+}
+
+export function homeImageAlt(lessonCount: number): string {
+  return `Python for Coding Interviews — Free interactive course with ${lessonCount} hands-on lessons covering essential Python syntax, data structures, and idioms in the browser`;
+}
 
 /** Strips lightweight inline markdown (`code`, **bold**, *italic*) for plain-text metadata. */
 export function stripInlineMarkdown(text: string): string {
@@ -28,15 +42,18 @@ function truncateAtWord(text: string, maxLength: number): string {
 }
 
 export function lessonTitle(lesson: Pick<Lesson, 'title'>): string {
-  return `${lesson.title} — ${SITE_NAME}`;
+  return `${lesson.title} — ${LESSON_TITLE_SUFFIX}`;
 }
 
 export function lessonCanonicalUrl(lessonId: string): string {
   return `${SITE_URL}/lessons/${encodeURIComponent(lessonId)}`;
 }
 
-/** Builds a concise, natural meta description (target 120–155 chars) from lesson content. */
+/** Returns the hand-crafted CTR-focused meta description, with a clean fallback for unmapped lessons. */
 export function lessonDescription(lesson: Lesson, section: Section): string {
+  const custom = LESSON_SEO[lesson.id]?.description;
+  if (custom) return custom;
+
   const paragraphs = lesson.blocks
     .filter((b): b is { type: 'paragraph'; text: string } => b.type === 'paragraph')
     .map((b) => stripInlineMarkdown(b.text))
@@ -62,10 +79,11 @@ export function lessonDescription(lesson: Lesson, section: Section): string {
   return truncateAtWord(combined, 155);
 }
 
-export function buildLessonJsonLd(lesson: Lesson, section: Section) {
+export function buildLessonJsonLd(lesson: Lesson, section: Section, dateModified?: string) {
   const title = lessonTitle(lesson);
   const description = lessonDescription(lesson, section);
   const canonical = lessonCanonicalUrl(lesson.id);
+  const keywords = LESSON_SEO[lesson.id]?.keywords;
 
   return {
     '@context': 'https://schema.org',
@@ -79,9 +97,12 @@ export function buildLessonJsonLd(lesson: Lesson, section: Section) {
         image: OG_IMAGE_URL,
         inLanguage: 'en',
         isAccessibleForFree: true,
+        educationalLevel: 'Beginner to Intermediate',
         learningResourceType: 'Interactive programming lesson',
         educationalUse: 'Coding interview preparation',
-        teaches: section.shortTitle,
+        teaches: [lesson.title, section.shortTitle],
+        ...(keywords && keywords.length > 0 ? { keywords: keywords.join(', ') } : {}),
+        ...(dateModified ? { dateModified } : {}),
         position: lesson.index + 1,
         isPartOf: {
           '@type': 'Course',
