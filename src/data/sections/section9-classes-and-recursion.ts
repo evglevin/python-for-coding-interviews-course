@@ -56,12 +56,12 @@ print(a is c)  # False (different objects, even with equal fields)`,
       },
       {
         type: 'note',
-        title: 'LeetCode’s class Solution',
-        text: 'On LeetCode, even ordinary problems are methods of `class Solution`. Helper methods you add must take `self` and be called as `self.helper(...)`, and a variable shared between methods is stored as `self.count`.',
+        title: 'Wrapper classes like class Solution',
+        text: 'Many coding interview platforms wrap even ordinary problems as methods of a `class Solution`. In that setup, helper methods you add must take `self` and be called as `self.helper(...)`, and a variable shared between methods is stored as `self.count`.',
       },
     ],
     challenge: {
-      intro: 'Implement the `ParkingSystem` class (LeetCode *Design Parking System*):',
+      intro: 'Implement the `ParkingSystem` class (*Design Parking System*):',
       functions: [
         {
           signature: 'ParkingSystem(big: int, medium: int, small: int)',
@@ -175,7 +175,7 @@ _expected = 'ParkingSystem(big=2, medium=2, small=1)'`,
     blocks: [
       {
         type: 'paragraph',
-        text: 'LeetCode defines the node classes for you, as a comment above your solution. Don’t redefine them there — just use them. A node stores a value plus **references** to other nodes, and default arguments of `None` mean “no node”.',
+        text: 'Linked-list and tree problems represent nodes with small classes like `ListNode` and `TreeNode` (often given in the starter code, or quick to write yourself). A node stores a value plus **references** to other nodes, and default arguments of `None` mean “no node”.',
       },
       {
         type: 'code',
@@ -221,7 +221,7 @@ if node is not None:    # or simply: if node:
         type: 'list',
         items: [
           '`if node:` and `if node is not None:` are equivalent for these node classes (they don’t define `__bool__` or `__len__`). Use `is None` / `is not None` — never `== None` — when you want to be explicit.',
-          '`Optional[TreeNode]` (from `typing`) is the type hint for “a `TreeNode` or `None`”. Python doesn’t enforce it, but LeetCode signatures use it everywhere.',
+          '`Optional[TreeNode]` (from `typing`) is the type hint for “a `TreeNode` or `None`”. Python doesn’t enforce it, but interview signatures use it everywhere.',
           'Python has no pointers, but object references behave like them: `prev.next = cur` sets the `next` attribute of the `prev` object to refer to the very same object as `cur`. The name `prev` itself still refers to the same node as before.',
         ],
       },
@@ -677,7 +677,7 @@ _expected = (False, False)`,
         type: 'list',
         items: [
           '`nonlocal x` refers to `x` in the nearest enclosing *function*, which must already define it, or you get a `SyntaxError`. Module-level variables need `global x` instead (rarely a good idea).',
-          'Inside LeetCode’s `class Solution`, storing the value on `self` (`self.count += 1`) also works, because you are mutating an attribute, not rebinding a name.',
+          'Inside a method of a class (such as `class Solution`), storing the value on `self` (`self.count += 1`) also works, because you are mutating an attribute, not rebinding a name.',
           'You can avoid `nonlocal` by returning values from the helper instead, e.g. `return 1 + dfs(node.left) + dfs(node.right)`.',
         ],
       },
@@ -902,7 +902,7 @@ print(fib.cache_info())  # hits, misses, current size`,
           'Every argument must be **hashable**. Pass tuples, not lists: `dfs((1, 2))` works, while `dfs([1, 2])` raises `TypeError: unhashable type`.',
           '`@cache` works on nested functions too. Put it directly above the inner `def dfs(r, c):`, and it gets a fresh cache each time the outer function runs.',
           '`@lru_cache(maxsize=None)` is the older spelling (Python < 3.9) and behaves the same. `fib.cache_clear()` empties a cache.',
-          'Don’t put `@cache` on a method of `class Solution`: `self` becomes part of every key. Use a nested function instead.',
+          'Don’t put `@cache` on an instance method: `self` becomes part of every key and stays referenced by the cache. Use a nested function instead.',
         ],
       },
       {
@@ -943,7 +943,7 @@ def fib(n):
         items: [
           '**Nothing is ever evicted.** The cache keeps one entry for every distinct argument combination it has seen. That is O(number of states) memory, the same big-O as a hand-written `memo` dict or a bottom-up DP table.',
           '**The constant factor is large.** Each entry stores a key tuple and a dict slot, plus references to the argument and result objects. We measured CPython 3.15 with `(i, j)` integer keys and small integer results: 1,000 × 1,000 entries took about **100 MB** (~106 bytes each). The lists of `[[0] * 1000 for _ in range(1000)]` take about 8 MB, because every slot refers to the one shared `0`. A table filled with large numbers needs more. A bottom-up table can also keep just the previous row (O(cols) memory). `@cache` can’t drop states it no longer needs.',
-          '**A cache lives as long as its function object is reachable.** For a module-level function, that usually means until the program exits, unless you call `f.cache_clear()`. If two test cases run in the same process (LeetCode can do this), a top-level cached function keeps the first test’s entries. It even returns stale answers when the result depends on anything that isn’t an argument, like the grid. A nested cached function becomes unreachable when the outer call returns, unless you return or store it. A recursive function refers to itself, which forms a reference cycle, so it is freed later by Python’s periodic cycle collector, not the moment the outer call returns.',
+          '**A cache lives as long as its function object is reachable.** For a module-level function, that usually means until the program exits, unless you call `f.cache_clear()`. If multiple test cases run in the same process, a top-level cached function keeps earlier tests’ entries. It even returns stale answers when the result depends on anything that isn’t an argument, like the grid. A nested cached function becomes unreachable when the outer call returns, unless you return or store it. A recursive function refers to itself, which forms a reference cycle, so it is freed later by Python’s periodic cycle collector, not the moment the outer call returns.',
           '**The cache keeps references to arguments and results.** Objects passed in or returned stay alive as long as the cache does. Every hit returns the *same* object, so if you mutate a returned list, you corrupt the cached value for all later calls. Return tuples, or copy the result.',
           '**`@lru_cache()` with no `maxsize` keeps at most 128 entries.** It limits growth by evicting the least recently used entries, but evicted DP states get recomputed, which can bring the exponential running time back. For DP, use `@cache` (or `maxsize=None`).',
         ],

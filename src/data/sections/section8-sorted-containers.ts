@@ -8,7 +8,7 @@ export const SECTION_8_SORTED_CONTAINERS: LessonData[] = [
     blocks: [
       {
         type: 'paragraph',
-        text: 'Unlike C++ (`std::map`) or Java (`TreeMap`), Python’s standard library does not include a balanced-tree sorted map. Instead, LeetCode provides the third-party `sortedcontainers` library, which includes `SortedDict`. This website provides a compatible implementation of the parts used here under the same import name.',
+        text: 'Unlike C++ (`std::map`) or Java (`TreeMap`), Python’s standard library does not include a balanced-tree sorted map. Instead, the third-party `sortedcontainers` library (often preinstalled on coding interview platforms) provides `SortedDict`. This website provides a compatible implementation of the parts used here under the same import name.',
       },
       {
         type: 'code',
