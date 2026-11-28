@@ -112,7 +112,11 @@ export default function App({
   const solvedIdsRef = useRef(solvedIds);
   solvedIdsRef.current = solvedIds;
   const [showConfetti, setShowConfetti] = useState(false);
-  const [showWelcome, setShowWelcome] = useState<boolean>(() => !loadWelcomeSeen());
+  // Only show the onboarding modal on root `/` visits so direct `/lessons/*` links open
+  // straight into the lesson without an interstitial overlay.
+  const [showWelcome, setShowWelcome] = useState<boolean>(
+    () => !enteredViaLessonUrl && !loadWelcomeSeen()
+  );
   const [incomingProgress, setIncomingProgress] = useState(initialIncomingProgress);
 
   const [activeLessonId, setActiveLessonId] = useState(initialLessonId);

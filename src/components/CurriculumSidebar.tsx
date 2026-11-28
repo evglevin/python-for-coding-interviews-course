@@ -96,6 +96,7 @@ export const CurriculumSidebar = React.memo(function CurriculumSidebar({
 
   return (
     <aside
+      data-nosnippet
       className="flex h-full shrink-0 flex-col overflow-hidden rounded-lg border select-none"
       style={{
         width,

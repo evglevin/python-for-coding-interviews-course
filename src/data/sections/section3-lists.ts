@@ -612,7 +612,15 @@ if not _passed:
     blocks: [
       {
         type: 'paragraph',
-        text: '**List comprehensions** are one of Python’s superpowers — letting you transform and filter sequences in a single concise, fast expression.',
+        text: '**List comprehensions** are one of Python’s superpowers — letting you build, transform, and filter lists in a single concise, fast expression.',
+      },
+      {
+        type: 'heading',
+        text: 'Syntax and Filtering with if',
+      },
+      {
+        type: 'paragraph',
+        text: 'A list comprehension has the syntax `[expression for item in iterable if condition]`. Add a trailing `if` clause to keep only items that match a condition:',
       },
       {
         type: 'code',
@@ -621,15 +629,27 @@ if not _passed:
 # Transform every item
 squares = [x * x for x in nums]           # [1, 4, 9, 16, 25]
 
-# Filter with an if-clause
-evens = [x for x in nums if x % 2 == 0]   # [2, 4]
-
-# Transform with a conditional expression
-labels = ["even" if x % 2 == 0 else "odd" for x in nums]`,
+# Filter with an if condition
+evens = [x for x in nums if x % 2 == 0]   # [2, 4]`,
+      },
+      {
+        type: 'heading',
+        text: 'Using if / else in a List Comprehension',
       },
       {
         type: 'paragraph',
-        text: 'General syntax: `[expression for item in iterable if condition]`. Comprehensions usually run faster than an equivalent `for` + `.append()` loop because they skip looking up and calling the `.append` method on every iteration — CPython adds each item with a dedicated `LIST_APPEND` bytecode instruction instead.',
+        text: 'When you want **both** an `if` and an `else` branch (keeping every item, transforming each one differently), place the conditional expression **before** `for`: `[a if condition else b for item in iterable]`.',
+      },
+      {
+        type: 'code',
+        code: `# Transform with an if / else expression (before "for")
+labels = ["even" if x % 2 == 0 else "odd" for x in nums]
+# ['odd', 'even', 'odd', 'even', 'odd']`,
+      },
+      {
+        type: 'note',
+        title: 'if at the end vs if / else at the front',
+        text: 'Trailing `if` **filters** elements out (`[x for x in nums if x > 0]`). Leading `if ... else ...` **transforms** every element (`[x if x > 0 else 0 for x in nums]`). Comprehensions also run faster than a `for` + `.append()` loop because CPython uses a dedicated `LIST_APPEND` bytecode instruction instead of looking up `.append` on every iteration.',
       },
     ],
     challenge: {
