@@ -1,3 +1,4 @@
+import { LESSONS } from '../data';
 import type { SolutionTab } from '../types/course';
 
 const STORAGE_KEYS = {
@@ -56,7 +57,9 @@ function readJson(key: string): unknown {
 
 export function loadSolvedIds(): Set<string> {
   const arr = readJson(STORAGE_KEYS.SOLVED);
-  return new Set(Array.isArray(arr) ? arr : []);
+  const savedIds = new Set(Array.isArray(arr) ? arr : []);
+  const lessonIds = LESSONS.map((lesson) => lesson.id);
+  return new Set(lessonIds.filter((id) => savedIds.has(id)));
 }
 
 export function saveSolvedIds(solved: Set<string>): void {
