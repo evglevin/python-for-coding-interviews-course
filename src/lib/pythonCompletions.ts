@@ -15,6 +15,8 @@ type CallableDef = {
   info: string;
   type?: Completion['type'];
   params?: ParamDef[];
+  /** Overrides the list-wide boost (used to rank class members above generic methods). */
+  boost?: number;
 };
 
 const SORT_PARAMS: ParamDef[] = [
@@ -283,16 +285,222 @@ function normalizeTypeName(rawType: string): string | null {
   return Object.hasOwn(TYPE_METHODS, base) ? base : null;
 }
 
+interface ClassInfo {
+  name: string;
+  /** Document range covered by the `class` line and its indented body. */
+  from: number;
+  to: number;
+  /** Methods, class variables and `self.x` attributes, in order of first appearance. */
+  members: CallableDef[];
+  /** Inferred types of attributes (`self.heap = []` → `list`), keyed by attribute name. */
+  attrTypes: Map<string, string>;
+}
+
 interface AnalyzedDoc {
   varTypes: Map<string, string>;
   locals: Set<string>;
   userFunctions: Map<string, CallableDef>;
+  classes: ClassInfo[];
+  classByName: Map<string, ClassInfo>;
+}
+
+const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** Type key for an assignment's right-hand side: a TYPE_METHODS key, a user class name, or undefined. */
+function inferRhsType(rhsRaw: string, classNames: ReadonlySet<string>): string | undefined {
+  const rhs = rhsRaw.trim();
+  if (rhs.startsWith('[') || rhs.startsWith('list(') || rhs.startsWith('sorted(')) return 'list';
+  if (rhs.startsWith('defaultdict(')) return 'defaultdict';
+  if (rhs.startsWith('Counter(')) return 'counter';
+  if (rhs.startsWith('SortedDict(')) return 'sorteddict';
+  if (rhs.startsWith('SortedSet(')) return 'sortedset';
+  if (rhs.startsWith('deque(')) return 'deque';
+  if (rhs.startsWith('set(')) return 'set';
+  if (rhs.startsWith('{') || rhs.startsWith('dict(')) {
+    return rhs === '{}' || rhs.includes(':') || rhs.startsWith('dict(') ? 'dict' : 'set';
+  }
+  if (rhs.startsWith('"') || rhs.startsWith("'") || rhs.startsWith('f"') || rhs.startsWith("f'") || rhs.startsWith('str(')) {
+    return 'str';
+  }
+  if (rhs.startsWith('(') || rhs.startsWith('tuple(')) return 'tuple';
+  const ctor = rhs.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*\(/);
+  if (ctor && classNames.has(ctor[1])) return ctor[1];
+  return undefined;
+}
+
+/** Type key for an annotation (`list[int]`, `Node`, `Optional[Node]`), or undefined. */
+function inferAnnotationType(rawType: string, classNames: ReadonlySet<string>): string | undefined {
+  const norm = normalizeTypeName(rawType);
+  if (norm) return norm;
+  const unwrapped = rawType.trim().replace(/^Optional\[(.*)\]$/, '$1').trim();
+  return classNames.has(unwrapped) ? unwrapped : undefined;
+}
+
+function parseDef(fnName: string, rawParams: string, rawReturn: string | undefined): {
+  def: CallableDef;
+  paramNames: string[];
+  /** Signature without `self`/`cls`, as it appears at a method's call site. */
+  methodDetail: string;
+} {
+  const parsedParams: ParamDef[] = [];
+  const paramNames: string[] = [];
+  const shownParams: string[] = [];
+  for (const part of rawParams.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed || trimmed === '*' || trimmed === '/') continue;
+    const [nameAndType, defaultVal] = trimmed.split('=');
+    const [rawName, rawType] = nameAndType.split(':');
+    const pName = rawName.trim().replace(/^\*+/, '');
+    if (!IDENT.test(pName)) continue;
+    paramNames.push(pName);
+    if (pName === 'self' || pName === 'cls') continue;
+    shownParams.push(trimmed);
+    const detailParts: string[] = [];
+    if (rawType) detailParts.push(rawType.trim());
+    if (defaultVal) detailParts.push(`= ${defaultVal.trim()}`);
+    parsedParams.push({ name: pName, detail: detailParts.join(' ') || undefined });
+  }
+  const returns = rawReturn ? ` -> ${rawReturn.trim()}` : '';
+  return {
+    def: {
+      label: fnName,
+      detail: `(${rawParams.trim()})${returns}`,
+      info: `User-defined function ${fnName}`,
+      type: 'function',
+      params: parsedParams,
+    },
+    paramNames,
+    methodDetail: `(${shownParams.join(', ')})${returns}`,
+  };
+}
+
+/**
+ * Finds `class` blocks by indentation and collects their members: methods and
+ * class variables at body level, plus every `self.x = ...` / `self.x: T = ...`
+ * assignment anywhere in the body (including tuple targets and augmented ops).
+ */
+function parseClasses(docText: string): ClassInfo[] {
+  const lines = docText.split('\n');
+  const starts: number[] = [];
+  let offset = 0;
+  for (const line of lines) {
+    starts.push(offset);
+    offset += line.length + 1;
+  }
+  const indentOf = (line: string) => line.length - line.trimStart().length;
+  const isCode = (line: string) => {
+    const t = line.trim();
+    return t !== '' && !t.startsWith('#');
+  };
+
+  const classNames = new Set<string>();
+  for (const line of lines) {
+    const m = line.match(/^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)/);
+    if (m) classNames.add(m[1]);
+  }
+
+  const classes: ClassInfo[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const header = lines[i].match(/^(\s*)class\s+([A-Za-z_][A-Za-z0-9_]*)/);
+    if (!header) continue;
+    const indent = header[1].length;
+    const name = header[2];
+
+    let bodyIndent = -1;
+    let last = i;
+    for (let j = i + 1; j < lines.length; j++) {
+      if (!isCode(lines[j])) continue;
+      const ind = indentOf(lines[j]);
+      if (ind <= indent) break;
+      if (bodyIndent < 0) bodyIndent = ind;
+      last = j;
+    }
+
+    const members: CallableDef[] = [];
+    const seen = new Set<string>();
+    const attrTypes = new Map<string, string>();
+    const addAttr = (attr: string, type: string | undefined, annotation?: string) => {
+      if (type && !attrTypes.has(attr)) attrTypes.set(attr, type);
+      if (seen.has(attr)) return;
+      seen.add(attr);
+      members.push({
+        label: attr,
+        type: 'property',
+        detail: annotation?.trim() || type || '',
+        info: `Attribute of ${name}`,
+      });
+    };
+
+    for (let j = i + 1; j <= last; j++) {
+      const line = lines[j];
+      if (!isCode(line)) continue;
+      const atBodyLevel = indentOf(line) === bodyIndent;
+
+      if (atBodyLevel) {
+        const defMatch = docText
+          .slice(starts[j])
+          .match(/^\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)(?:\s*->\s*([^:\n]+))?/);
+        if (defMatch) {
+          const [, fnName, rawParams, rawReturn] = defMatch;
+          if (!seen.has(fnName)) {
+            seen.add(fnName);
+            const { def, methodDetail } = parseDef(fnName, rawParams, rawReturn);
+            members.push({
+              ...def,
+              detail: methodDetail,
+              info: `Method of ${name}`,
+              type: 'method',
+            });
+          }
+          continue;
+        }
+
+        // Class variable: `count = 0`, `size: int = 0`, or a bare `size: int` (dataclass style)
+        const classVar = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*([^=\n]+?))?\s*(?:=(?!=)\s*(.*))?$/);
+        if (classVar && (classVar[2] !== undefined || classVar[3] !== undefined) && classVar[1] !== 'self') {
+          const [, attr, annotation, rhs] = classVar;
+          const type =
+            (annotation && inferAnnotationType(annotation, classNames)) ||
+            (rhs !== undefined ? inferRhsType(rhs, classNames) : undefined);
+          addAttr(attr, type, annotation);
+          continue;
+        }
+      }
+
+      const selfAssign = line.match(
+        /^\s*((?:(?:self|cls)\.[A-Za-z_][A-Za-z0-9_]*\s*,\s*)*(?:self|cls)\.[A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*([^=\n]+?))?\s*((?:[-+*/%@&|^]|\/\/|\*\*|<<|>>)?=)(?!=)\s*(.*)$/
+      );
+      if (selfAssign) {
+        const [, targets, annotation, op, rhs] = selfAssign;
+        const attrs = [...targets.matchAll(/(?:self|cls)\.([A-Za-z_][A-Za-z0-9_]*)/g)].map((m) => m[1]);
+        const single = attrs.length === 1 && op === '=';
+        for (const attr of attrs) {
+          const type = single
+            ? (annotation && inferAnnotationType(annotation, classNames)) || inferRhsType(rhs, classNames)
+            : undefined;
+          addAttr(attr, type, single ? annotation : undefined);
+        }
+      }
+    }
+
+    classes.push({
+      name,
+      from: starts[i],
+      to: starts[last] + lines[last].length,
+      members,
+      attrTypes,
+    });
+  }
+  return classes;
 }
 
 function analyzeDocument(docText: string): AnalyzedDoc {
   const varTypes = new Map<string, string>();
   const locals = new Set<string>();
   const userFunctions = new Map<string, CallableDef>();
+  const classes = parseClasses(docText);
+  const classByName = new Map(classes.map((c) => [c.name, c]));
+  const classNames = new Set(classByName.keys());
 
   // 1. Parameter & variable annotations
   const annotRegex = /\b([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?)/g;
@@ -300,41 +508,17 @@ function analyzeDocument(docText: string): AnalyzedDoc {
   while ((match = annotRegex.exec(docText)) !== null) {
     const [, name, rawType] = match;
     locals.add(name);
-    const norm = normalizeTypeName(rawType);
-    if (norm) varTypes.set(name, norm);
+    const type = inferAnnotationType(rawType, classNames);
+    if (type) varTypes.set(name, type);
   }
 
   // 2. Assignments
   const assignRegex = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/gm;
   while ((match = assignRegex.exec(docText)) !== null) {
-    const [, name, rhsRaw] = match;
+    const [, name, rhs] = match;
     locals.add(name);
-    const rhs = rhsRaw.trim();
-    if (rhs.startsWith('[') || rhs.startsWith('list(') || rhs.startsWith('sorted(')) {
-      varTypes.set(name, 'list');
-    } else if (rhs.startsWith('defaultdict(')) {
-      varTypes.set(name, 'defaultdict');
-    } else if (rhs.startsWith('Counter(')) {
-      varTypes.set(name, 'counter');
-    } else if (rhs.startsWith('SortedDict(')) {
-      varTypes.set(name, 'sorteddict');
-    } else if (rhs.startsWith('SortedSet(')) {
-      varTypes.set(name, 'sortedset');
-    } else if (rhs.startsWith('deque(')) {
-      varTypes.set(name, 'deque');
-    } else if (rhs.startsWith('set(')) {
-      varTypes.set(name, 'set');
-    } else if (rhs.startsWith('{') || rhs.startsWith('dict(')) {
-      if (rhs === '{}' || rhs.includes(':') || rhs.startsWith('dict(')) {
-        varTypes.set(name, 'dict');
-      } else {
-        varTypes.set(name, 'set');
-      }
-    } else if (rhs.startsWith('"') || rhs.startsWith("'") || rhs.startsWith('f"') || rhs.startsWith("f'") || rhs.startsWith('str(')) {
-      varTypes.set(name, 'str');
-    } else if (rhs.startsWith('(') || rhs.startsWith('tuple(')) {
-      varTypes.set(name, 'tuple');
-    }
+    const type = inferRhsType(rhs, classNames);
+    if (type) varTypes.set(name, type);
   }
 
   // 3. Function definitions (collect params for keyword-arg completion & signature help)
@@ -342,34 +526,9 @@ function analyzeDocument(docText: string): AnalyzedDoc {
   while ((match = defRegex.exec(docText)) !== null) {
     const [, fnName, rawParams, rawReturn] = match;
     locals.add(fnName);
-    const parsedParams: ParamDef[] = [];
-    for (const part of rawParams.split(',')) {
-      const trimmed = part.trim();
-      if (!trimmed || trimmed === '*' || trimmed === '/') continue;
-      const [nameAndType, defaultVal] = trimmed.split('=');
-      const [rawName, rawType] = nameAndType.split(':');
-      const pName = rawName.trim().replace(/^\*+/, '');
-      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(pName)) {
-        locals.add(pName);
-        if (pName !== 'self' && pName !== 'cls') {
-          const detailParts: string[] = [];
-          if (rawType) detailParts.push(rawType.trim());
-          if (defaultVal) detailParts.push(`= ${defaultVal.trim()}`);
-          parsedParams.push({
-            name: pName,
-            detail: detailParts.join(' ') || undefined,
-          });
-        }
-      }
-    }
-    const sigDetail = `(${rawParams.trim()})${rawReturn ? ` -> ${rawReturn.trim()}` : ''}`;
-    userFunctions.set(fnName, {
-      label: fnName,
-      detail: sigDetail,
-      info: `User-defined function ${fnName}`,
-      type: 'function',
-      params: parsedParams,
-    });
+    const { def, paramNames } = parseDef(fnName, rawParams, rawReturn);
+    for (const p of paramNames) locals.add(p);
+    userFunctions.set(fnName, def);
   }
 
   const importRegex = /\b(?:import|from\s+[A-Za-z0-9_.]+\s+import)\s+([^\n#]+)/g;
@@ -392,7 +551,7 @@ function analyzeDocument(docText: string): AnalyzedDoc {
     }
   }
 
-  return { varTypes, locals, userFunctions };
+  return { varTypes, locals, userFunctions, classes, classByName };
 }
 
 /** CodeMirror documents are immutable, so one analysis per Text is reused by completion and signature help. */
@@ -493,10 +652,13 @@ function findEnclosingCall(docText: string, pos: number): CallContext | null {
     return null;
   }
 
-  const calleeMatch = beforeParen.match(/(?:([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*$/);
+  // Receiver may be `name` or `self.attr` (e.g. `self.heap.append(`).
+  const calleeMatch = beforeParen.match(
+    /(?:((?:\b(?:self|cls)\s*\.\s*)?[A-Za-z_][A-Za-z0-9_]*)\s*\.\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*$/
+  );
   if (!calleeMatch) return null;
 
-  const receiver = calleeMatch[1] ?? null;
+  const receiver = calleeMatch[1]?.replace(/\s+/g, '') ?? null;
   const callee = calleeMatch[2];
 
   // Parse top-level arguments between openParenPos + 1 and pos
@@ -548,30 +710,81 @@ function findEnclosingCall(docText: string, pos: number): CallContext | null {
   };
 }
 
-/**
- * Members available on `receiver`: a known module, else the receiver's inferred
- * type, else every common method. `specific` is false for the generic fallback.
- */
 function moduleMembers(name: string): CallableDef[] | undefined {
   return Object.hasOwn(MODULE_MEMBERS, name) ? MODULE_MEMBERS[name] : undefined;
 }
 
-function membersFor(
-  receiver: string,
-  analyzed: AnalyzedDoc
-): { members: CallableDef[]; specific: boolean } {
-  const inferred = analyzed.varTypes.get(receiver);
-  const known =
-    moduleMembers(receiver) ??
-    (inferred && Object.hasOwn(TYPE_METHODS, inferred) ? TYPE_METHODS[inferred] : undefined);
-  return known ? { members: known, specific: true } : { members: ALL_COMMON_METHODS, specific: false };
+/** Innermost class whose block contains `pos` (nested classes start later, so the last match wins). */
+function classAt(analyzed: AnalyzedDoc, pos: number): ClassInfo | undefined {
+  let found: ClassInfo | undefined;
+  for (const c of analyzed.classes) {
+    if (c.from <= pos && pos <= c.to) found = c;
+  }
+  return found;
+}
+
+/** Class members (boosted) followed by every common method, for receivers of unknown type inside a class. */
+const classWithCommonCache = new WeakMap<ClassInfo, CallableDef[]>();
+
+function classMembersWithCommon(cls: ClassInfo): CallableDef[] {
+  let list = classWithCommonCache.get(cls);
+  if (!list) {
+    const own = new Set(cls.members.map((m) => m.label));
+    list = [
+      ...cls.members.map((m) => ({ ...m, boost: 2 })),
+      ...ALL_COMMON_METHODS.filter((m) => !own.has(m.label)),
+    ];
+    classWithCommonCache.set(cls, list);
+  }
+  return list;
+}
+
+interface ReceiverMembers {
+  members: CallableDef[];
+  /** False for the generic fallback list. */
+  specific: boolean;
+  /** True when `members` is the complete set (modules, user classes): no fallback to common methods. */
+  exhaustive: boolean;
+}
+
+/**
+ * Members available on `receiver` at `pos`: a known module; `self`/`cls` → the
+ * enclosing class; `self.attr` or a variable → its inferred type (built-in or
+ * user class); otherwise every common method, plus the enclosing class's members
+ * (so `other.` in `__lt__(self, other)` offers the class's attributes).
+ */
+function membersFor(receiver: string, analyzed: AnalyzedDoc, pos: number): ReceiverMembers {
+  const mod = moduleMembers(receiver);
+  if (mod) return { members: mod, specific: true, exhaustive: true };
+
+  const enclosing = classAt(analyzed, pos);
+  let type: string | undefined;
+  if (receiver === 'self' || receiver === 'cls') {
+    if (enclosing) return { members: enclosing.members, specific: true, exhaustive: true };
+  } else if (receiver.startsWith('self.') || receiver.startsWith('cls.')) {
+    type = enclosing?.attrTypes.get(receiver.slice(receiver.indexOf('.') + 1));
+  } else {
+    type = analyzed.varTypes.get(receiver);
+  }
+
+  if (type) {
+    if (Object.hasOwn(TYPE_METHODS, type)) {
+      return { members: TYPE_METHODS[type], specific: true, exhaustive: false };
+    }
+    const cls = analyzed.classByName.get(type);
+    if (cls) return { members: cls.members, specific: true, exhaustive: true };
+  }
+
+  if (enclosing) return { members: classMembersWithCommon(enclosing), specific: false, exhaustive: false };
+  return { members: ALL_COMMON_METHODS, specific: false, exhaustive: false };
 }
 
 function resolveCallable(call: CallContext, analyzed: AnalyzedDoc): CallableDef | null {
   if (call.receiver) {
-    const found = membersFor(call.receiver, analyzed).members.find((m) => m.label === call.callee);
-    // Modules are exhaustive; for inferred types fall back to any common method.
-    if (found || moduleMembers(call.receiver)) return found ?? null;
+    const { members, exhaustive } = membersFor(call.receiver, analyzed, call.openParenPos);
+    const found = members.find((m) => m.label === call.callee);
+    // Modules and classes are exhaustive; for inferred built-in types fall back to any common method.
+    if (found || exhaustive) return found ?? null;
     return ALL_COMMON_METHODS.find((m) => m.label === call.callee) ?? null;
   }
 
@@ -584,12 +797,16 @@ function toCompletions(defs: CallableDef[], boost = 0): Completion[] {
     type: m.type ?? 'method',
     detail: m.detail,
     info: m.info,
-    boost,
+    boost: m.boost ?? boost,
   }));
 }
 
-/** Member completion lists are static per member table; build each once. */
-const memberCompletionCache = new Map<CallableDef[], Completion[]>();
+/**
+ * Member tables are reused (static ones forever, class ones per document
+ * analysis); build each completion list once. Weak keys so per-document class
+ * tables don't accumulate.
+ */
+const memberCompletionCache = new WeakMap<CallableDef[], Completion[]>();
 
 function memberCompletions(defs: CallableDef[], boost: number): Completion[] {
   let list = memberCompletionCache.get(defs);
@@ -615,12 +832,14 @@ export function pythonCompletionSource(
 
   const { text: docText, analyzed } = analyze(context.state.doc);
 
-  // Case 1: Member / dot completion (`words.`, `words.sor`, `heapq.heap`)
-  const memberMatch = context.matchBefore(/([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z0-9_]*/);
+  // Case 1: Member / dot completion (`words.`, `words.sor`, `heapq.heap`, `self.pr`, `self.heap.ap`)
+  const memberMatch = context.matchBefore(
+    /(?:\b(?:self|cls)\.)?[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z0-9_]*/
+  );
   if (memberMatch) {
-    const dotIndex = memberMatch.text.indexOf('.');
+    const dotIndex = memberMatch.text.lastIndexOf('.');
     const receiver = memberMatch.text.slice(0, dotIndex);
-    const { members, specific } = membersFor(receiver, analyzed);
+    const { members, specific } = membersFor(receiver, analyzed, context.pos);
     return {
       from: memberMatch.from + dotIndex + 1,
       options: memberCompletions(members, specific ? 2 : 0),
