@@ -85,3 +85,6 @@ export interface SolutionTab {
 }
 
 export type RuntimeStatus = 'idle' | 'loading' | 'ready' | 'running' | 'error';
+
+/** What the main area shows: a lesson, or the playground's blank editor with no task. */
+export type AppView = 'lesson' | 'playground';

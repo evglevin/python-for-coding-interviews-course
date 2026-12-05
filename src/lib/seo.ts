@@ -135,20 +135,80 @@ export function buildLessonJsonLd(lesson: Lesson, section: Section, dateModified
   };
 }
 
+export const PLAYGROUND_TITLE = 'Python Playground — Run Python Online in Your Browser';
+export const PLAYGROUND_DESCRIPTION =
+  'Free online Python playground: write and run Python 3 code instantly in your browser. No install, no sign-up — just a blank editor and console output.';
+
+export function playgroundCanonicalUrl(): string {
+  return `${SITE_URL}/playground`;
+}
+
+export function buildPlaygroundJsonLd() {
+  const url = playgroundCanonicalUrl();
+  return {
+    '@context': 'https://schema.org',
+    '@graph': [
+      {
+        '@type': 'WebApplication',
+        name: 'Python Playground',
+        headline: PLAYGROUND_TITLE,
+        description: PLAYGROUND_DESCRIPTION,
+        url,
+        image: OG_IMAGE_URL,
+        inLanguage: 'en',
+        isAccessibleForFree: true,
+        applicationCategory: 'DeveloperApplication',
+        operatingSystem: 'Any (Web Browser)',
+        offers: {
+          '@type': 'Offer',
+          price: 0,
+          priceCurrency: 'USD',
+        },
+        isPartOf: {
+          '@type': 'WebSite',
+          name: SITE_NAME,
+          url: `${SITE_URL}/`,
+        },
+      },
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          {
+            '@type': 'ListItem',
+            position: 1,
+            name: SITE_NAME,
+            item: `${SITE_URL}/`,
+          },
+          {
+            '@type': 'ListItem',
+            position: 2,
+            name: 'Python Playground',
+            item: url,
+          },
+        ],
+      },
+    ],
+  };
+}
+
 function setMetaContent(selector: string, content: string): void {
   document.querySelector<HTMLMetaElement>(selector)?.setAttribute('content', content);
 }
 
 /** Keeps document title, description, canonical, social tags, and JSON-LD synced during SPA navigation. */
-export function updateDocumentSeo(lesson: Lesson, section: Section): void {
+function applyDocumentSeo(page: {
+  title: string;
+  description: string;
+  url: string;
+  ogType: string;
+  jsonLd: unknown;
+}): void {
   if (typeof document === 'undefined') return;
-  const title = lessonTitle(lesson);
-  const description = lessonDescription(lesson, section);
-  const url = lessonCanonicalUrl(lesson.id);
+  const { title, description, url } = page;
 
   document.title = title;
   setMetaContent('meta[name="description"]', description);
-  setMetaContent('meta[property="og:type"]', 'article');
+  setMetaContent('meta[property="og:type"]', page.ogType);
   setMetaContent('meta[property="og:title"]', title);
   setMetaContent('meta[property="og:description"]', description);
   setMetaContent('meta[property="og:url"]', url);
@@ -162,5 +222,25 @@ export function updateDocumentSeo(lesson: Lesson, section: Section): void {
     ldScript.type = 'application/ld+json';
     document.head.appendChild(ldScript);
   }
-  ldScript.textContent = JSON.stringify(buildLessonJsonLd(lesson, section));
+  ldScript.textContent = JSON.stringify(page.jsonLd);
+}
+
+export function updateDocumentSeo(lesson: Lesson, section: Section): void {
+  applyDocumentSeo({
+    title: lessonTitle(lesson),
+    description: lessonDescription(lesson, section),
+    url: lessonCanonicalUrl(lesson.id),
+    ogType: 'article',
+    jsonLd: buildLessonJsonLd(lesson, section),
+  });
+}
+
+export function updatePlaygroundSeo(): void {
+  applyDocumentSeo({
+    title: PLAYGROUND_TITLE,
+    description: PLAYGROUND_DESCRIPTION,
+    url: playgroundCanonicalUrl(),
+    ogType: 'website',
+    jsonLd: buildPlaygroundJsonLd(),
+  });
 }

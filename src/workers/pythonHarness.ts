@@ -28,6 +28,12 @@ def _format_user_traceback(exc_type, exc_value, exc_tb):
     lines.extend(traceback.format_exception_only(exc_type, exc_value))
     return "".join(lines).rstrip()
 
+def _input_unsupported(prompt=""):
+    # Code runs without a stdin to read from; say so rather than fail with a bare EOFError.
+    raise RuntimeError(
+        "input() isn't supported here: there is no stdin. Put the values in your code instead."
+    )
+
 def _normalize_output(text):
     return "\\n".join(line.rstrip() for line in text.strip().splitlines())
 
@@ -44,7 +50,7 @@ def _grade(user_code, mode, expected_output, test_cases_json):
     start = time.perf_counter()
     stdout_buf = io.StringIO()
     stderr_buf = io.StringIO()
-    namespace = {"__name__": "__main__"}
+    namespace = {"__name__": "__main__", "input": _input_unsupported}
     exec_error = None
 
     # Register the source so tracebacks can quote the offending line.

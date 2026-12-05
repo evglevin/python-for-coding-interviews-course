@@ -1,10 +1,12 @@
 import { LESSONS } from '../data';
-import type { SolutionTab } from '../types/course';
+import type { AppView, SolutionTab } from '../types/course';
 
 const STORAGE_KEYS = {
   SOLVED: 'py_interviews_solved_v1',
   TABS: 'py_interviews_tabs_v1',
+  PLAYGROUND_TABS: 'py_interviews_playground_v1',
   ACTIVE_LESSON: 'py_interviews_active_lesson_v1',
+  LAST_VIEW: 'py_interviews_last_view_v1',
   THEME: 'py_interviews_theme_v1',
   FONT_SIZE: 'py_interviews_font_size_v1',
   SIDEBAR_OPEN: 'py_interviews_sidebar_open_v1',
@@ -101,10 +103,58 @@ function flushTabs(): void {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Playground tabs
+//
+// Kept under their own key, apart from course progress: Reset Progress and
+// progress links leave them alone. Writes are debounced like lesson tabs.
+// ---------------------------------------------------------------------------
+
+/** Playground tabs not yet written to storage. */
+let pendingPlaygroundTabs: SolutionTab[] | null = null;
+let playgroundWriteTimer: ReturnType<typeof setTimeout> | null = null;
+
+function flushPlaygroundTabs(): void {
+  if (playgroundWriteTimer !== null) {
+    clearTimeout(playgroundWriteTimer);
+    playgroundWriteTimer = null;
+  }
+  // A refused write keeps the tabs pending, so the next edit or page hide retries it.
+  if (
+    pendingPlaygroundTabs &&
+    write(STORAGE_KEYS.PLAYGROUND_TABS, JSON.stringify(pendingPlaygroundTabs))
+  ) {
+    pendingPlaygroundTabs = null;
+  }
+}
+
+export function defaultPlaygroundTabs(): SolutionTab[] {
+  return [{ id: 'tab-1', name: 'Scratch 1', code: '' }];
+}
+
+export function loadPlaygroundTabs(): SolutionTab[] {
+  if (pendingPlaygroundTabs) return pendingPlaygroundTabs;
+  const saved = readJson(STORAGE_KEYS.PLAYGROUND_TABS);
+  return Array.isArray(saved) && saved.length > 0
+    ? (saved as SolutionTab[])
+    : defaultPlaygroundTabs();
+}
+
+export function savePlaygroundTabs(tabs: SolutionTab[]): void {
+  pendingPlaygroundTabs = tabs;
+  if (playgroundWriteTimer === null) {
+    playgroundWriteTimer = setTimeout(flushPlaygroundTabs, TABS_WRITE_DELAY_MS);
+  }
+}
+
 if (typeof window !== 'undefined') {
-  window.addEventListener('pagehide', flushTabs);
+  const flushAll = () => {
+    flushTabs();
+    flushPlaygroundTabs();
+  };
+  window.addEventListener('pagehide', flushAll);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') flushTabs();
+    if (document.visibilityState === 'hidden') flushAll();
   });
 }
 
@@ -131,6 +181,15 @@ export function loadActiveLessonId(): string | null {
 
 export function saveActiveLessonId(lessonId: string): void {
   write(STORAGE_KEYS.ACTIVE_LESSON, lessonId);
+}
+
+/** Whether the learner was last on a lesson or the playground; the site root reopens it. */
+export function loadLastView(): AppView {
+  return read(STORAGE_KEYS.LAST_VIEW) === 'playground' ? 'playground' : 'lesson';
+}
+
+export function saveLastView(view: AppView): void {
+  write(STORAGE_KEYS.LAST_VIEW, view);
 }
 
 export function loadTheme(): 'dark' | 'light' {

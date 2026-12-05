@@ -16,6 +16,8 @@ import type { Section } from '../types/course';
 import { isPlainLeftClick, lessonPath } from '../lib/lessonUrl';
 
 interface TopBarProps {
+  /** On the playground there is no lesson to step through, so the bar names the page instead. */
+  isPlayground: boolean;
   section: Section;
   positionInSection: number;
   sectionTotal: number;
@@ -40,6 +42,7 @@ function formatSeconds(totalSeconds: number): string {
 }
 
 export const TopBar = React.memo(function TopBar({
+  isPlayground,
   section,
   positionInSection,
   sectionTotal,
@@ -166,7 +169,13 @@ export const TopBar = React.memo(function TopBar({
           Python for Coding Interviews
         </span>
 
-        {!sidebarOpen && (
+        {!sidebarOpen && isPlayground && (
+          <span className="ml-1 truncate text-xs font-medium text-[var(--text-secondary)]">
+            Playground
+          </span>
+        )}
+
+        {!sidebarOpen && !isPlayground && (
           <>
             <div className="flex shrink-0 items-center gap-0.5">
               {prevLessonId ? (

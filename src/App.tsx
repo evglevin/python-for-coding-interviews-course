@@ -13,7 +13,7 @@ import {
   getLessonsBySection,
   getSectionById,
 } from './data';
-import type { RunResult, SolutionTab } from './types/course';
+import type { AppView, RunResult, SolutionTab } from './types/course';
 import { pyodideRunner } from './lib/pyodideRunner';
 import {
   clearAllProgress,
@@ -21,6 +21,7 @@ import {
   loadCollapsedSections,
   loadFontSize,
   loadLessonTabs,
+  loadPlaygroundTabs,
   loadProgress,
   loadSidebarOpen,
   loadSolvedIds,
@@ -29,14 +30,24 @@ import {
   saveActiveLessonId,
   saveCollapsedSections,
   saveFontSize,
+  saveLastView,
   saveLessonTabs,
+  savePlaygroundTabs,
   saveSidebarOpen,
   saveSolvedIds,
   saveTheme,
   saveWelcomeSeen,
 } from './lib/storage';
-import { lessonIdFromUrl, pushLessonUrl, showLessonInUrl } from './lib/lessonUrl';
-import { updateDocumentSeo } from './lib/seo';
+import {
+  PLAYGROUND_PATH,
+  isPlaygroundUrl,
+  lessonIdFromUrl,
+  lessonPath,
+  pushPathUrl,
+  showPathInUrl,
+  viewPath,
+} from './lib/lessonUrl';
+import { updateDocumentSeo, updatePlaygroundSeo } from './lib/seo';
 import {
   copyProgressLink,
   decodeProgress,
@@ -80,6 +91,8 @@ function maxConsoleHeight() {
   return Math.min(500, Math.max(130, window.innerHeight - 400));
 }
 
+const PLAYGROUND_PLACEHOLDER = '# Write any Python here and press Run';
+
 const ResizeGutter: React.FC<{ onPointerDown: (e: React.PointerEvent) => void; title: string }> = ({
   onPointerDown,
   title,
@@ -96,13 +109,19 @@ const ResizeGutter: React.FC<{ onPointerDown: (e: React.PointerEvent) => void; t
 export default function App({
   initialTheme,
   initialLessonId,
-  enteredViaLessonUrl,
+  initialView,
+  enteredViaPageUrl,
   incomingProgress: initialIncomingProgress,
 }: {
   initialTheme: 'dark' | 'light';
+  /** The lesson to show, or on the playground, the lesson last opened. */
   initialLessonId: string;
-  /** False when opened at `/` so the home page keeps its canonical metadata through initial mount. */
-  enteredViaLessonUrl: boolean;
+  initialView: AppView;
+  /**
+   * True when opened at a lesson or playground URL. False when opened at `/`, so the home
+   * page keeps its canonical metadata through initial mount.
+   */
+  enteredViaPageUrl: boolean;
   /** Progress from a link the page was opened with, awaiting the learner's decision. */
   incomingProgress: IncomingProgress | null;
 }) {
@@ -113,16 +132,21 @@ export default function App({
   solvedIdsRef.current = solvedIds;
   const [showConfetti, setShowConfetti] = useState(false);
   // Only show the onboarding modal on root `/` visits so direct `/lessons/*` links open
-  // straight into the lesson without an interstitial overlay.
+  // straight into the lesson without an interstitial overlay. The modal introduces the
+  // course, so someone whose first visit is the playground sees it on their first lesson.
   const [showWelcome, setShowWelcome] = useState<boolean>(
-    () => !enteredViaLessonUrl && !loadWelcomeSeen()
+    () => !enteredViaPageUrl && initialView === 'lesson' && !loadWelcomeSeen()
   );
+  const welcomeDeferredRef = useRef(initialView === 'playground' && !loadWelcomeSeen());
   const [incomingProgress, setIncomingProgress] = useState(initialIncomingProgress);
 
+  const [view, setView] = useState<AppView>(initialView);
+  const isPlayground = view === 'playground';
   const [activeLessonId, setActiveLessonId] = useState(initialLessonId);
-  const activeLessonIdRef = useRef(activeLessonId);
-  activeLessonIdRef.current = activeLessonId;
-  const hasLessonSeoRef = useRef(enteredViaLessonUrl);
+  /** Where results belong: the open lesson's id, or the playground path. */
+  const locationRef = useRef('');
+  locationRef.current = viewPath(view, activeLessonId);
+  const hasPageSeoRef = useRef(enteredViaPageUrl);
 
   // Phone layout: one pane at a time, and the lessons list slides over the content.
   const isMobile = useIsMobile();
@@ -143,7 +167,9 @@ export default function App({
 
   // CodeMirror can emit multiple edits before React renders the updated tabs.
   const [tabs, setTabs] = useState<SolutionTab[]>(() =>
-    loadLessonTabs(currentLesson.id, currentLesson.starterCode)
+    initialView === 'playground'
+      ? loadPlaygroundTabs()
+      : loadLessonTabs(currentLesson.id, currentLesson.starterCode)
   );
   const tabsRef = useRef(tabs);
   const [activeTabId, setActiveTabId] = useState<string>(tabs[0].id);
@@ -155,7 +181,7 @@ export default function App({
   // The saved state may collapse the restored lesson's section; keep it visible on load.
   const [collapsedSections, setCollapsedSections] = useState(() => {
     const collapsed = loadCollapsedSections();
-    collapsed.delete(currentLesson.sectionId);
+    if (initialView === 'lesson') collapsed.delete(currentLesson.sectionId);
     return collapsed;
   });
 
@@ -180,8 +206,9 @@ export default function App({
 
   const persistTabs = useCallback((next: SolutionTab[]) => {
     updateTabs(next);
-    saveLessonTabs(activeLessonId, next);
-  }, [activeLessonId, updateTabs]);
+    if (view === 'playground') savePlaygroundTabs(next);
+    else saveLessonTabs(activeLessonId, next);
+  }, [activeLessonId, updateTabs, view]);
 
   const openTab = useCallback((tab: SolutionTab) => {
     setActiveTabId(tab.id);
@@ -197,33 +224,64 @@ export default function App({
     saveCollapsedSections(next);
   }, [collapsedSections]);
 
+  /** Moves between a lesson and the playground: code still running there has nowhere to report. */
+  const switchView = useCallback((next: AppView) => {
+    if (next === view) return;
+    pyodideRunner.stopExecution();
+    setView(next);
+    saveLastView(next);
+  }, [view]);
+
   /** Opens a lesson. `fromHistory` means the URL already points at it (Back/Forward). */
   const selectLesson = useCallback(
     (lessonId: string, fromHistory = false) => {
-      if (lessonId === activeLessonId) return;
+      if (lessonId === activeLessonId && view === 'lesson') return;
       const lesson = getLessonById(lessonId);
-      if (lesson.sectionId !== currentLesson.sectionId) {
+      if (lesson.sectionId !== currentLesson.sectionId || view === 'playground') {
         setSectionCollapsed(lesson.sectionId, false);
       }
-      hasLessonSeoRef.current = true;
-      activeLessonIdRef.current = lesson.id;
+      hasPageSeoRef.current = true;
+      locationRef.current = lessonPath(lesson.id);
+      switchView('lesson');
       setActiveLessonId(lesson.id);
       saveActiveLessonId(lesson.id);
-      if (!fromHistory) pushLessonUrl(lesson.id);
+      if (!fromHistory) pushPathUrl(lessonPath(lesson.id));
       const nextTabs = loadLessonTabs(lesson.id, lesson.starterCode);
       updateTabs(nextTabs);
       openTab(nextTabs[0]);
       setRunResult(null);
+      if (welcomeDeferredRef.current) {
+        welcomeDeferredRef.current = false;
+        if (!loadWelcomeSeen()) setShowWelcome(true);
+      }
     },
-    [activeLessonId, currentLesson.sectionId, openTab, setSectionCollapsed, updateTabs]
+    [activeLessonId, currentLesson.sectionId, openTab, setSectionCollapsed, switchView, updateTabs, view]
   );
 
-  // Keep document title, description, and canonical synced once viewing a lesson route.
+  /** Opens the playground. `fromHistory` means the URL already points at it (Back/Forward). */
+  const selectPlayground = useCallback(
+    (fromHistory = false) => {
+      if (view === 'playground') return;
+      hasPageSeoRef.current = true;
+      locationRef.current = PLAYGROUND_PATH;
+      switchView('playground');
+      if (!fromHistory) pushPathUrl(PLAYGROUND_PATH);
+      const nextTabs = loadPlaygroundTabs();
+      updateTabs(nextTabs);
+      openTab(nextTabs[0]);
+      setRunResult(null);
+      setEditorExpanded(false);
+    },
+    [openTab, switchView, updateTabs, view]
+  );
+
+  // Keep document title, description, and canonical synced once viewing a lesson or playground route.
   // When entered at `/`, leave the home page's canonical & head metadata intact through initial mount.
   useEffect(() => {
-    if (!hasLessonSeoRef.current) return;
-    updateDocumentSeo(currentLesson, currentSection);
-  }, [currentLesson, currentSection]);
+    if (!hasPageSeoRef.current) return;
+    if (isPlayground) updatePlaygroundSeo();
+    else updateDocumentSeo(currentLesson, currentSection);
+  }, [currentLesson, currentSection, isPlayground]);
 
   // Defer loading Pyodide WASM until the user first interacts so initial page load stays fast.
   useEffect(() => {
@@ -236,16 +294,17 @@ export default function App({
     };
   }, []);
 
-  // Browser Back/Forward changes the URL; open the lesson it now names.
+  // Browser Back/Forward changes the URL; open the lesson or playground it now names.
   useEffect(() => {
     const onPopState = () => {
       const lessonId = lessonIdFromUrl();
       if (lessonId) selectLesson(lessonId, true);
-      else showLessonInUrl(activeLessonId);
+      else if (isPlaygroundUrl()) selectPlayground(true);
+      else showPathInUrl(viewPath(view, activeLessonId));
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [activeLessonId, selectLesson]);
+  }, [activeLessonId, selectLesson, selectPlayground, view]);
 
   // A progress link for the lesson that is already open changes only the URL fragment.
   useEffect(() => {
@@ -278,12 +337,12 @@ export default function App({
     const tabs = tabsRef.current;
     const newTab: SolutionTab = {
       id: `tab-${Date.now()}`,
-      name: `Solution ${tabs.length + 1}`,
-      code: currentLesson.starterCode,
+      name: `${isPlayground ? 'Scratch' : 'Solution'} ${tabs.length + 1}`,
+      code: isPlayground ? '' : currentLesson.starterCode,
     };
     persistTabs([...tabs, newTab]);
     openTab(newTab);
-  }, [currentLesson.starterCode, openTab, persistTabs]);
+  }, [currentLesson.starterCode, isPlayground, openTab, persistTabs]);
 
   const handleCloseTab = useCallback(
     (tabId: string) => {
@@ -307,22 +366,26 @@ export default function App({
     setMobileView('code');
   }, [handleApplyCode]);
 
+  // On the playground there's no starter code, so the button empties the editor (Cmd+Z undoes it).
   const handleResetCode = useCallback(() => {
-    handleApplyCode(currentLesson.starterCode);
-  }, [currentLesson.starterCode, handleApplyCode]);
+    handleApplyCode(isPlayground ? '' : currentLesson.starterCode);
+  }, [currentLesson.starterCode, handleApplyCode, isPlayground]);
 
   const executeCode = useCallback(
     async (mode: 'run' | 'submit') => {
       if (runtimeStatus === 'running') return;
+      // The playground has no tests to submit to.
+      if (isPlayground && mode === 'submit') return;
       setConsoleOpen(true);
       const lesson = currentLesson;
+      const location = locationRef.current;
       const tabs = tabsRef.current;
       const tab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
       const res = await pyodideRunner.execute({
         mode,
         code: tab.code,
-        expectedOutput: lesson.expectedOutput,
-        testCases: lesson.testCases,
+        expectedOutput: isPlayground ? '' : lesson.expectedOutput,
+        testCases: isPlayground ? [] : lesson.testCases,
       });
 
       if (mode === 'submit' && res.allTestsPassed) {
@@ -340,12 +403,12 @@ export default function App({
         }
       }
 
-      // Ignore stale console results if the learner switched lessons while Python was starting/running.
-      if (activeLessonIdRef.current === lesson.id) {
+      // Ignore stale console results if the learner moved elsewhere while Python was starting/running.
+      if (locationRef.current === location) {
         setRunResult(res);
       }
     },
-    [activeTabId, currentLesson, runtimeStatus]
+    [activeTabId, currentLesson, isPlayground, runtimeStatus]
   );
 
   const handleRun = useCallback(() => {
@@ -378,16 +441,19 @@ export default function App({
     solvedIdsRef.current = empty;
     setSolvedIds(empty);
     setShowConfetti(false);
+    // Playground code isn't course progress; it stays as it is.
+    if (isPlayground) return;
     const next = defaultTabs(currentLesson.starterCode);
     updateTabs(next);
     if (activeTabId === next[0].id) editorRef.current?.replaceCode(next[0].code);
     else openTab(next[0]);
     setRunResult(null);
-  }, [activeTabId, currentLesson.starterCode, openTab, updateTabs]);
+  }, [activeTabId, currentLesson.starterCode, isPlayground, openTab, updateTabs]);
 
+  // The link opens where it was copied: this lesson, or the playground.
   const handleSaveProgressLink = useCallback(
-    () => copyProgressLink(loadProgress(), activeLessonId),
-    [activeLessonId]
+    () => copyProgressLink(loadProgress(), viewPath(view, activeLessonId)),
+    [activeLessonId, view]
   );
 
   const handleCloseImportProgress = useCallback(
@@ -401,17 +467,20 @@ export default function App({
         const importedSolved = new Set(incomingProgress.progress.solved);
         solvedIdsRef.current = importedSolved;
         setSolvedIds(importedSolved);
-        const next = loadLessonTabs(currentLesson.id, currentLesson.starterCode);
-        updateTabs(next);
-        openTab(next[0]);
-        setRunResult(null);
+        // Links carry no playground code, so the playground's editor stays as it is.
+        if (!isPlayground) {
+          const next = loadLessonTabs(currentLesson.id, currentLesson.starterCode);
+          updateTabs(next);
+          openTab(next[0]);
+          setRunResult(null);
+        }
         // Someone moving their progress over has already used the course.
         saveWelcomeSeen();
         setShowWelcome(false);
       }
       setIncomingProgress(null);
     },
-    [currentLesson, incomingProgress, openTab, updateTabs]
+    [currentLesson, incomingProgress, isPlayground, openTab, updateTabs]
   );
 
   const handleChangeFontSize = useCallback((size: number) => {
@@ -438,6 +507,11 @@ export default function App({
       setMobileView('lesson');
     }
   }, [isMobile, selectLesson]);
+
+  const handleSelectPlaygroundFromSidebar = useCallback(() => {
+    selectPlayground();
+    if (isMobile) setDrawerOpen(false);
+  }, [isMobile, selectPlayground]);
 
   const handleNextLessonFromConsole = useCallback(() => {
     goToNext();
@@ -512,9 +586,11 @@ export default function App({
       sections={SECTIONS}
       lessons={LESSONS}
       currentLesson={currentLesson}
+      isPlaygroundActive={isPlayground}
       solvedIds={solvedIds}
       collapsedSections={collapsedSections}
       onSelectLesson={handleSelectLessonFromSidebar}
+      onSelectPlayground={handleSelectPlaygroundFromSidebar}
       onToggleSection={handleToggleSection}
       onResetProgress={handleResetProgress}
       onSaveProgressLink={handleSaveProgressLink}
@@ -522,8 +598,9 @@ export default function App({
     />
   );
 
-  const showLessonPane = isMobile ? mobileView === 'lesson' : !editorExpanded;
-  const showCodePane = !isMobile || mobileView === 'code';
+  // The playground has no lesson to show, so the editor fills the content area.
+  const showLessonPane = !isPlayground && (isMobile ? mobileView === 'lesson' : !editorExpanded);
+  const showCodePane = isPlayground || !isMobile || mobileView === 'code';
 
   return (
     <div
@@ -531,6 +608,7 @@ export default function App({
       style={{ backgroundColor: 'var(--bg-canvas)' }}
     >
       <TopBar
+        isPlayground={isPlayground}
         section={currentSection}
         positionInSection={positionInSection}
         sectionTotal={sectionLessons.length}
@@ -547,7 +625,7 @@ export default function App({
       />
 
       {/* Phone layout: switch between the lesson and the editor */}
-      {isMobile && (
+      {isMobile && !isPlayground && (
         <div className="shrink-0 px-1.5 pt-1.5">
           <div
             role="tablist"
@@ -638,6 +716,8 @@ export default function App({
                 onCloseTab={handleCloseTab}
                 onChangeCode={handleChangeCode}
                 onResetCode={handleResetCode}
+                resetKind={isPlayground ? 'clear' : 'starter'}
+                placeholderText={isPlayground ? PLAYGROUND_PLACEHOLDER : ''}
                 onRun={handleRun}
                 onSubmit={handleSubmit}
                 theme={theme}
@@ -647,11 +727,12 @@ export default function App({
                 runtimeError={runtimeError}
                 isExpanded={editorExpanded}
                 onToggleExpand={handleToggleExpand}
-                canExpand={!isMobile}
+                canExpand={!isMobile && !isPlayground}
               />
             </div>
 
             <ConsolePanel
+              isPlayground={isPlayground}
               isOpen={consoleOpen}
               onToggleOpen={handleToggleConsole}
               height={isMobile ? Math.min(consoleHeight, maxConsoleHeight()) : consoleHeight}
