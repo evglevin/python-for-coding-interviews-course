@@ -17,6 +17,8 @@ import type { RunResult, RuntimeStatus } from '../types/course';
 import { PanelTab } from './PanelTab';
 
 interface ConsolePanelProps {
+  /** Playground runs have no task: no Submit, no tests, no expected output to compare. */
+  isPlayground: boolean;
   isOpen: boolean;
   onToggleOpen: () => void;
   height: number;
@@ -33,6 +35,7 @@ interface ConsolePanelProps {
 type ConsoleTab = 'output' | 'tests';
 
 export const ConsolePanel = React.memo(function ConsolePanel({
+  isPlayground,
   isOpen,
   onToggleOpen,
   height,
@@ -100,24 +103,26 @@ export const ConsolePanel = React.memo(function ConsolePanel({
                 label="Output"
                 onClick={() => setActiveTab('output')}
               />
-              <PanelTab
-                active={activeTab === 'tests'}
-                icon={FlaskConical}
-                label="Test Cases"
-                onClick={() => setActiveTab('tests')}
-              >
-                {totalTests > 0 && (
-                  <span
-                    className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] font-semibold ${
-                      result?.allTestsPassed
-                        ? 'bg-emerald-500/15 text-success'
-                        : 'bg-rose-500/15 text-danger'
-                    }`}
-                  >
-                    {passedTests}/{totalTests}
-                  </span>
-                )}
-              </PanelTab>
+              {!isPlayground && (
+                <PanelTab
+                  active={activeTab === 'tests'}
+                  icon={FlaskConical}
+                  label="Test Cases"
+                  onClick={() => setActiveTab('tests')}
+                >
+                  {totalTests > 0 && (
+                    <span
+                      className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] font-semibold ${
+                        result?.allTestsPassed
+                          ? 'bg-emerald-500/15 text-success'
+                          : 'bg-rose-500/15 text-danger'
+                      }`}
+                    >
+                      {passedTests}/{totalTests}
+                    </span>
+                  )}
+                </PanelTab>
+              )}
             </div>
 
             {result && (
@@ -134,11 +139,17 @@ export const ConsolePanel = React.memo(function ConsolePanel({
                 <Loader2 className="h-4 w-4 animate-spin text-accent" />
                 <span>Running Python...</span>
               </div>
+            ) : !result && isPlayground ? (
+              <div className="flex h-full flex-col items-center justify-center gap-1.5 text-center text-xs text-[var(--text-muted)]">
+                <p>Click <strong className="text-[var(--text-secondary)]">Run</strong><span className="hidden md:inline"> (<kbd className="rounded border border-[var(--border-strong)] px-1 py-0.5 font-mono text-[10px]">⌘/Ctrl + Enter</kbd>)</span> to execute your Python code.</p>
+              </div>
             ) : !result ? (
               <div className="flex h-full flex-col items-center justify-center gap-1.5 text-center text-xs text-[var(--text-muted)]">
                 <p>Click <strong className="text-[var(--text-secondary)]">Run</strong><span className="hidden md:inline"> (<kbd className="rounded border border-[var(--border-strong)] px-1 py-0.5 font-mono text-[10px]">⌘/Ctrl + Enter</kbd>)</span> to execute your Python code,</p>
                 <p>or <strong className="text-[var(--text-secondary)]">Submit</strong><span className="hidden md:inline"> (<kbd className="rounded border border-[var(--border-strong)] px-1 py-0.5 font-mono text-[10px]">⌘/Ctrl + Shift + Enter</kbd>)</span> to run all test cases.</p>
               </div>
+            ) : isPlayground ? (
+              <PlaygroundOutput result={result} />
             ) : activeTab === 'output' ? (
               <div className="space-y-3">
                 {/* Status Banner */}
@@ -424,6 +435,16 @@ export const ConsolePanel = React.memo(function ConsolePanel({
               <Square className="h-3 w-3 fill-current" />
               <span>Stop</span>
             </button>
+          ) : isPlayground ? (
+            <button
+              type="button"
+              onClick={onRun}
+              className="flex items-center gap-1.5 rounded-md bg-[#237a4b] px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#1d6e43] cursor-pointer"
+              title="Run code (Cmd/Ctrl + Enter)"
+            >
+              <Play className="h-3.5 w-3.5" />
+              <span>Run</span>
+            </button>
           ) : (
             <>
               <button
@@ -457,3 +478,53 @@ export const ConsolePanel = React.memo(function ConsolePanel({
     </div>
   );
 });
+
+const OUTPUT_PRE_CLASS =
+  'min-h-[68px] overflow-x-auto rounded-lg border p-2.5 font-mono text-xs leading-relaxed';
+const OUTPUT_PRE_STYLE = { backgroundColor: 'var(--bg-code)', borderColor: 'var(--border-subtle)' };
+
+/** A playground run's result: the traceback if it failed, then stdout and any stderr. */
+function PlaygroundOutput({ result }: { result: RunResult }) {
+  const stdout = result.stdout.trimEnd();
+  const stderr = result.stderr.trimEnd();
+  return (
+    <div className="space-y-3">
+      {result.error && (
+        <div
+          className="flex items-start gap-2 rounded-lg border border-rose-500/30 p-3 text-xs"
+          style={{ backgroundColor: 'var(--accent-red-bg)' }}
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-danger" />
+          <div className="min-w-0 flex-1">
+            <div className="mb-1 font-semibold text-danger">Runtime Error</div>
+            <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-[12px] leading-relaxed text-danger-soft">
+              {result.error}
+            </pre>
+          </div>
+        </div>
+      )}
+
+      {(stdout || !result.error) && (
+        <div>
+          <div className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Output (stdout)
+          </div>
+          <pre className={`${OUTPUT_PRE_CLASS} text-[var(--text-primary)]`} style={OUTPUT_PRE_STYLE}>
+            {stdout || '(no output)'}
+          </pre>
+        </div>
+      )}
+
+      {stderr && (
+        <div>
+          <div className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            stderr
+          </div>
+          <pre className={`${OUTPUT_PRE_CLASS} text-warning`} style={OUTPUT_PRE_STYLE}>
+            {stderr}
+          </pre>
+        </div>
+      )}
+    </div>
+  );
+}

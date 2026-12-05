@@ -1,12 +1,12 @@
 import { LESSONS } from '../data';
 import type { SolutionTab } from '../types/course';
-import { lessonPath } from './lessonUrl';
 import type { ProgressSnapshot } from './storage';
 
 /**
- * Progress links carry a learner's progress in the URL fragment:
- * `<base>lessons/<lesson-id>#progress=<data>`. The fragment never reaches a
- * server. `<data>` is the payload below as JSON, deflated and base64url-encoded.
+ * Progress links carry a learner's progress in the URL fragment of the page they were
+ * copied on: `<base>lessons/<lesson-id>#progress=<data>` or `<base>playground#progress=<data>`.
+ * Playground code is not part of the payload. The fragment never reaches a server.
+ * `<data>` is the payload below as JSON, deflated and base64url-encoded.
  */
 const HASH_PREFIX = 'progress=';
 const FORMAT_VERSION = 1;
@@ -36,7 +36,7 @@ export type IncomingProgress =
   | { status: 'saveFailed' }
   | { status: 'savePartial' };
 
-async function createProgressLink(progress: ProgressSnapshot, lessonId: string): Promise<string> {
+async function createProgressLink(progress: ProgressSnapshot, path: string): Promise<string> {
   const starterCode = new Map(LESSONS.map((l) => [l.id, l.starterCode]));
   const tabs: LinkPayload['t'] = {};
   for (const [id, lessonTabs] of Object.entries(progress.tabs)) {
@@ -55,16 +55,16 @@ async function createProgressLink(progress: ProgressSnapshot, lessonId: string):
   if (json.length > MAX_PAYLOAD_BYTES) throw new Error('Progress is too large for a link');
   const data = toBase64Url(await pipe(json, new CompressionStream('deflate-raw')));
   if (data.length > MAX_LINK_DATA_LENGTH) throw new Error('Progress is too large for a link');
-  return `${window.location.origin}${lessonPath(lessonId)}#${HASH_PREFIX}${data}`;
+  return `${window.location.origin}${path}#${HASH_PREFIX}${data}`;
 }
 
 /**
- * Copies a progress link to the clipboard. Building the link is async, so the
- * clipboard gets a pending item: Safari rejects writes that happen after the
- * click's user activation has passed.
+ * Copies a progress link that opens on `path` to the clipboard. Building the link is
+ * async, so the clipboard gets a pending item: Safari rejects writes that happen after
+ * the click's user activation has passed.
  */
-export async function copyProgressLink(progress: ProgressSnapshot, lessonId: string): Promise<void> {
-  const link = createProgressLink(progress, lessonId);
+export async function copyProgressLink(progress: ProgressSnapshot, path: string): Promise<void> {
+  const link = createProgressLink(progress, path);
   if (typeof ClipboardItem !== 'undefined' && navigator.clipboard.write) {
     const blob = link.then((text) => new Blob([text], { type: 'text/plain' }));
     await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]);

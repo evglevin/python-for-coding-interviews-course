@@ -72,6 +72,30 @@ function replaceExactlyOnce(html, regex, replacement, label) {
   return next;
 }
 
+/** Fills the Vite template's head and #root for one pre-rendered page. */
+function renderPage(template, page) {
+  const { label, title, description, canonical, ogType, imageAlt, jsonLd, rootHtml } = page;
+  const replacements = [
+    [/<title>[^<]*<\/title>/, `<title>${escapeHtml(title)}</title>`, 'title'],
+    [/<meta\s+name="description"\s+content="[^"]*"\s*\/>/, `<meta name="description" content="${escapeAttr(description)}" />`, 'description'],
+    [/<link\s+rel="canonical"\s+href="[^"]*"\s*\/>/, `<link rel="canonical" href="${escapeAttr(canonical)}" />`, 'canonical'],
+    [/<meta\s+property="og:type"\s+content="[^"]*"\s*\/>/, `<meta property="og:type" content="${escapeAttr(ogType)}" />`, 'og:type'],
+    [/<meta\s+property="og:title"\s+content="[^"]*"\s*\/>/, `<meta property="og:title" content="${escapeAttr(title)}" />`, 'og:title'],
+    [/<meta\s+property="og:description"\s+content="[^"]*"\s*\/>/, `<meta property="og:description" content="${escapeAttr(description)}" />`, 'og:description'],
+    [/<meta\s+property="og:url"\s+content="[^"]*"\s*\/>/, `<meta property="og:url" content="${escapeAttr(canonical)}" />`, 'og:url'],
+    [/<meta\s+property="og:image:alt"\s+content="[^"]*"\s*\/>/, `<meta property="og:image:alt" content="${escapeAttr(imageAlt)}" />`, 'og:image:alt'],
+    [/<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/>/, `<meta name="twitter:title" content="${escapeAttr(title)}" />`, 'twitter:title'],
+    [/<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/>/, `<meta name="twitter:description" content="${escapeAttr(description)}" />`, 'twitter:description'],
+    [/<meta\s+name="twitter:image:alt"\s+content="[^"]*"\s*\/>/, `<meta name="twitter:image:alt" content="${escapeAttr(imageAlt)}" />`, 'twitter:image:alt'],
+    [/<\/head>/, `    <script type="application/ld+json">${escapeJsonLd(jsonLd)}</script>\n  </head>`, 'json-ld'],
+    [/<div id="root"><\/div>/, `<div id="root">${rootHtml}</div>`, '#root'],
+  ];
+  return replacements.reduce(
+    (html, [regex, replacement, what]) => replaceExactlyOnce(html, regex, replacement, `${what} (${label})`),
+    template
+  );
+}
+
 function renderCurriculumNav(sections, lessons) {
   const bySection = new Map();
   for (const l of lessons) {
@@ -96,8 +120,25 @@ function renderHomeFallback(sections, lessons, title, description) {
   return `<main data-prerender style="height:100%;overflow-y:auto;padding:32px 24px;max-width:860px;margin:0 auto;color:#c4c4cc;font-family:system-ui,-apple-system,sans-serif;line-height:1.65">
   <h1 style="margin:0 0 12px;font-size:28px;color:#f4f4f5">${escapeHtml(title)}</h1>
   <p style="margin:0 0 24px">${escapeHtml(description)}</p>
+  <p style="margin:0 0 24px"><a href="/playground" style="color:#82b2ff;text-decoration:none">Python Playground</a> — a blank editor for running any Python code in your browser.</p>
   <nav aria-label="Course Curriculum">
     <h2 style="margin:0 0 16px;font-size:20px;color:#f4f4f5">Curriculum (${lessons.length} Lessons across ${sections.length} Sections)</h2>
+    ${renderCurriculumNav(sections, lessons)}
+  </nav>
+</main>`;
+}
+
+function renderPlaygroundFallback(sections, lessons, title, description) {
+  return `<main data-prerender style="height:100%;overflow-y:auto;padding:32px 24px;max-width:860px;margin:0 auto;color:#c4c4cc;font-family:system-ui,-apple-system,sans-serif;line-height:1.65">
+  <nav aria-label="Breadcrumb" data-nosnippet style="font-size:13px;color:#8b8b96;margin-bottom:12px">
+    <a href="/" style="color:#82b2ff;text-decoration:none">Python for Coding Interviews</a> &rsaquo;
+    <span>Python Playground</span>
+  </nav>
+  <h1 style="margin:0 0 12px;font-size:28px;color:#f4f4f5">${escapeHtml(title)}</h1>
+  <p style="margin:0 0 16px">${escapeHtml(description)}</p>
+  <p style="margin:0 0 24px">Python 3 runs right in the page (via Pyodide), so your code never leaves your browser. Print to the console, see full tracebacks, and keep several scratch tabs; your code is saved in this browser between visits.</p>
+  <nav aria-label="All Course Lessons" data-nosnippet style="margin-top:32px;padding-top:20px;border-top:1px solid #2e2e34">
+    <h2 style="margin:0 0 16px;font-size:18px;color:#f4f4f5">Learn Python for Coding Interviews</h2>
     ${renderCurriculumNav(sections, lessons)}
   </nav>
 </main>`;
@@ -204,6 +245,10 @@ try {
     lessonDescription,
     lessonCanonicalUrl,
     buildLessonJsonLd,
+    PLAYGROUND_TITLE,
+    PLAYGROUND_DESCRIPTION,
+    playgroundCanonicalUrl,
+    buildPlaygroundJsonLd,
   } = await import(path.join(tmpDir, 'seo.mjs'));
 
   const buildDate = new Date().toISOString().slice(0, 10);
@@ -229,6 +274,12 @@ try {
     if (entry.description.endsWith('…') || entry.description.endsWith('...')) {
       seoIssues.push(`${lesson.id}: description ends with ellipsis`);
     }
+  }
+  if (PLAYGROUND_TITLE.length > 62) {
+    seoIssues.push(`playground: title length ${PLAYGROUND_TITLE.length} exceeds 62 chars`);
+  }
+  if (PLAYGROUND_DESCRIPTION.length < 120 || PLAYGROUND_DESCRIPTION.length > 160) {
+    seoIssues.push(`playground: description length ${PLAYGROUND_DESCRIPTION.length} outside 120–160 chars`);
   }
   if (seoIssues.length > 0) {
     throw new Error(`[generate-seo] Metadata validation failed:\n  - ${seoIssues.join('\n  - ')}`);
@@ -372,92 +423,37 @@ try {
     const canonical = lessonCanonicalUrl(lesson.id);
     const lessonJsonLd = buildLessonJsonLd(lesson, section, buildDate);
 
-    let pageHtml = baseTemplate;
-    pageHtml = replaceExactlyOnce(
-      pageHtml,
-      /<title>[^<]*<\/title>/,
-      `<title>${escapeHtml(title)}</title>`,
-      `title (${lesson.id})`
-    );
-    pageHtml = replaceExactlyOnce(
-      pageHtml,
-      /<meta\s+name="description"\s+content="[^"]*"\s*\/>/,
-      `<meta name="description" content="${escapeAttr(description)}" />`,
-      `description (${lesson.id})`
-    );
-    pageHtml = replaceExactlyOnce(
-      pageHtml,
-      /<link\s+rel="canonical"\s+href="[^"]*"\s*\/>/,
-      `<link rel="canonical" href="${escapeAttr(canonical)}" />`,
-      `canonical (${lesson.id})`
-    );
-    pageHtml = replaceExactlyOnce(
-      pageHtml,
-      /<meta\s+property="og:type"\s+content="[^"]*"\s*\/>/,
-      `<meta property="og:type" content="article" />`,
-      `og:type (${lesson.id})`
-    );
-    pageHtml = replaceExactlyOnce(
-      pageHtml,
-      /<meta\s+property="og:title"\s+content="[^"]*"\s*\/>/,
-      `<meta property="og:title" content="${escapeAttr(title)}" />`,
-      `og:title (${lesson.id})`
-    );
-    pageHtml = replaceExactlyOnce(
-      pageHtml,
-      /<meta\s+property="og:description"\s+content="[^"]*"\s*\/>/,
-      `<meta property="og:description" content="${escapeAttr(description)}" />`,
-      `og:description (${lesson.id})`
-    );
-    pageHtml = replaceExactlyOnce(
-      pageHtml,
-      /<meta\s+property="og:url"\s+content="[^"]*"\s*\/>/,
-      `<meta property="og:url" content="${escapeAttr(canonical)}" />`,
-      `og:url (${lesson.id})`
-    );
-    pageHtml = replaceExactlyOnce(
-      pageHtml,
-      /<meta\s+property="og:image:alt"\s+content="[^"]*"\s*\/>/,
-      `<meta property="og:image:alt" content="${escapeAttr(resolvedHomeImageAlt)}" />`,
-      `og:image:alt (${lesson.id})`
-    );
-    pageHtml = replaceExactlyOnce(
-      pageHtml,
-      /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/>/,
-      `<meta name="twitter:title" content="${escapeAttr(title)}" />`,
-      `twitter:title (${lesson.id})`
-    );
-    pageHtml = replaceExactlyOnce(
-      pageHtml,
-      /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/>/,
-      `<meta name="twitter:description" content="${escapeAttr(description)}" />`,
-      `twitter:description (${lesson.id})`
-    );
-    pageHtml = replaceExactlyOnce(
-      pageHtml,
-      /<meta\s+name="twitter:image:alt"\s+content="[^"]*"\s*\/>/,
-      `<meta name="twitter:image:alt" content="${escapeAttr(resolvedHomeImageAlt)}" />`,
-      `twitter:image:alt (${lesson.id})`
-    );
-    pageHtml = replaceExactlyOnce(
-      pageHtml,
-      /<\/head>/,
-      `    <script type="application/ld+json">${escapeJsonLd(lessonJsonLd)}</script>\n  </head>`,
-      `json-ld (${lesson.id})`
-    );
-    pageHtml = replaceExactlyOnce(
-      pageHtml,
-      /<div id="root"><\/div>/,
-      `<div id="root">${renderLessonFallback(lesson, section, prevLesson, nextLesson, SECTIONS, LESSONS)}</div>`,
-      `#root (${lesson.id})`
-    );
+    const pageHtml = renderPage(baseTemplate, {
+      label: lesson.id,
+      title,
+      description,
+      canonical,
+      ogType: 'article',
+      imageAlt: resolvedHomeImageAlt,
+      jsonLd: lessonJsonLd,
+      rootHtml: renderLessonFallback(lesson, section, prevLesson, nextLesson, SECTIONS, LESSONS),
+    });
 
     fs.writeFileSync(path.join(lessonsOutDir, `${lesson.id}.html`), pageHtml, 'utf8');
   }
 
-  // 3. Generate dist/sitemap.xml covering `/` and all lesson pages.
+  // 3. Pre-render dist/playground.html.
+  const playgroundHtml = renderPage(baseTemplate, {
+    label: 'playground',
+    title: PLAYGROUND_TITLE,
+    description: PLAYGROUND_DESCRIPTION,
+    canonical: playgroundCanonicalUrl(),
+    ogType: 'website',
+    imageAlt: resolvedHomeImageAlt,
+    jsonLd: buildPlaygroundJsonLd(),
+    rootHtml: renderPlaygroundFallback(SECTIONS, LESSONS, PLAYGROUND_TITLE, PLAYGROUND_DESCRIPTION),
+  });
+  fs.writeFileSync(path.join(distDir, 'playground.html'), playgroundHtml, 'utf8');
+
+  // 4. Generate dist/sitemap.xml covering `/`, the playground, and all lesson pages.
   const urlEntries = [
     { loc: `${SITE_URL}/`, lastmod: buildDate, changefreq: 'weekly', priority: '1.0' },
+    { loc: playgroundCanonicalUrl(), lastmod: buildDate, changefreq: 'monthly', priority: '0.8' },
     ...LESSONS.map((lesson) => ({
       loc: lessonCanonicalUrl(lesson.id),
       lastmod: buildDate,
@@ -483,7 +479,7 @@ ${urlEntries
   fs.writeFileSync(path.join(distDir, 'sitemap.xml'), sitemapXml, 'utf8');
 
   console.log(
-    `[generate-seo] Pre-rendered index.html + ${LESSONS.length} lesson pages and generated sitemap.xml (${urlEntries.length} URLs).`
+    `[generate-seo] Pre-rendered index.html, playground.html + ${LESSONS.length} lesson pages and generated sitemap.xml (${urlEntries.length} URLs).`
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

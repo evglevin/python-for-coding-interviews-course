@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { EditorState, Compartment, Prec, type Extension } from '@codemirror/state';
 import {
   EditorView,
@@ -10,6 +10,7 @@ import {
   dropCursor,
   rectangularSelection,
   crosshairCursor,
+  placeholder,
   tooltips,
 } from '@codemirror/view';
 import {
@@ -41,6 +42,7 @@ import {
 } from '../lib/pythonHighlighting';
 import { pythonCompletionSource, pythonSignatureHelp } from '../lib/pythonCompletions';
 import {
+  Eraser,
   RotateCcw,
   Plus,
   X,
@@ -69,6 +71,10 @@ interface CodeEditorProps {
   onCloseTab: (id: string) => void;
   onChangeCode: (code: string) => void;
   onResetCode: () => void;
+  /** What the reset button does: restore the lesson's starter code, or empty the editor. */
+  resetKind: 'starter' | 'clear';
+  /** Faint text shown while the document is empty. */
+  placeholderText: string;
   onRun: () => void;
   onSubmit: () => void;
   theme: 'dark' | 'light';
@@ -325,6 +331,8 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   onCloseTab,
   onChangeCode,
   onResetCode,
+  resetKind,
+  placeholderText,
   onRun,
   onSubmit,
   theme,
@@ -336,7 +344,8 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   onToggleExpand,
   canExpand,
 }) => {
-  const initialSettings = useRef({ code: initialCode, theme, fontSize });
+  const initialSettings = useRef({ code: initialCode, theme, fontSize, placeholderText });
+  const configurePlaceholder = useRef<((text: string) => void) | null>(null);
   const callbacks = useRef({ onChangeCode, onRun, onSubmit });
   callbacks.current = { onChangeCode, onRun, onSubmit };
   const [cursorPos, setCursorPos] = useState({ line: 1, col: 1 });
@@ -345,8 +354,10 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     if (!container) return;
 
     const themeCompartment = new Compartment();
+    const placeholderCompartment = new Compartment();
     const settings = initialSettings.current;
     const initialAppearance = themeExtensions(settings.theme, settings.fontSize);
+    const placeholderExtension = (text: string): Extension => (text ? placeholder(text) : []);
     let replacingCode = false;
 
     const runShortcut = keymap.of([
@@ -423,16 +434,31 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       }),
     ];
 
-    const createState = (doc: string, appearance: Extension) =>
-      EditorState.create({ doc, extensions: [...extensions, themeCompartment.of(appearance)] });
+    const createState = (doc: string, appearance: Extension, hint: Extension) =>
+      EditorState.create({
+        doc,
+        extensions: [...extensions, themeCompartment.of(appearance), placeholderCompartment.of(hint)],
+      });
 
-    const view = new EditorView({ state: createState(settings.code, initialAppearance), parent: container });
+    const view = new EditorView({
+      state: createState(
+        settings.code,
+        initialAppearance,
+        placeholderExtension(settings.placeholderText)
+      ),
+      parent: container,
+    });
+
+    configurePlaceholder.current = (text) => {
+      view.dispatch({ effects: placeholderCompartment.reconfigure(placeholderExtension(text)) });
+    };
 
     editorRef.current = {
       openDocument(code) {
         // A fresh state keeps undo history local to each visit to a document.
         const appearance = themeCompartment.get(view.state) ?? initialAppearance;
-        view.setState(createState(code, appearance));
+        const hint = placeholderCompartment.get(view.state) ?? [];
+        view.setState(createState(code, appearance, hint));
         setCursorPos({ line: 1, col: 1 });
       },
       replaceCode(code) {
@@ -452,9 +478,14 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 
     return () => {
       editorRef.current = null;
+      configurePlaceholder.current = null;
       view.destroy();
     };
   }, [editorRef]);
+
+  useEffect(() => {
+    configurePlaceholder.current?.(placeholderText);
+  }, [placeholderText]);
 
   const status = STATUS_UI[runtimeStatus];
 
@@ -520,9 +551,14 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             type="button"
             onClick={onResetCode}
             className="rounded p-1.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-            title="Reset code to starter template"
+            title={resetKind === 'clear' ? 'Clear code (undo with Cmd/Ctrl + Z)' : 'Reset code to starter template'}
+            aria-label={resetKind === 'clear' ? 'Clear code' : 'Reset code to starter template'}
           >
-            <RotateCcw className="h-3.5 w-3.5" />
+            {resetKind === 'clear' ? (
+              <Eraser className="h-3.5 w-3.5" />
+            ) : (
+              <RotateCcw className="h-3.5 w-3.5" />
+            )}
           </button>
 
           {canExpand && (
